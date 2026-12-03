@@ -1,24 +1,23 @@
 import { executionScope } from '../core/operations.js';
-import { startHeartbeat } from '../runner/health.js';
 import {
   events,
   eventTypes,
   paperEvents,
   type EventType,
 } from '../runner/events.js';
-import { startSubscriptions } from '../runner/subscriptions.js';
-import { rpcServer } from '../runner/rpc.js';
 import { z } from 'zod';
 import { register } from '../core/router.js';
 import { commandConfig } from './read.js';
 import { paperDir } from '../core/mode.js';
-import { startPaperEngine } from '../paper/engine.js';
 import {
   Runner,
   detachRunner,
   runnerPidPath,
   setActiveRunner,
 } from '../runner/lifecycle.js';
+
+const EVENT_TYPE_SET = new Set<string>(eventTypes);
+
 register('run', {
   description: 'Start persistent signing runner (foreground or detach)',
   schema: z.object({
@@ -43,6 +42,7 @@ register('run', {
           runnerPidPath(paper ? 'paper' : 'live'),
         )),
       };
+    const { rpcServer } = await import('../runner/rpc.js');
     if (paper) {
       const runner = new Runner(config, paperDir());
       const info = await runner.start(async () => undefined as never);
@@ -51,9 +51,12 @@ register('run', {
         runner.signals();
         runner.onShutdown(() => paperEvents.flush());
         try {
-          await rpcServer(runner, context);
+          const [{ startPaperEngine }] = await Promise.all([
+            import('../paper/engine.js'),
+            rpcServer(runner, context),
+          ]);
           await startPaperEngine(runner, async (type, data) => {
-            if (eventTypes.includes(type as EventType))
+            if (EVENT_TYPE_SET.has(type))
               await paperEvents.append(type as EventType, data, {
                 scope:
                   typeof (data as { scope?: unknown })?.scope === 'string'
@@ -83,13 +86,18 @@ register('run', {
       runner.signals();
       runner.onShutdown(() => events.flush());
       try {
-        await rpcServer(runner, context);
+        const [{ startSubscriptions }, { startHeartbeat }] = await Promise.all([
+          import('../runner/subscriptions.js'),
+          import('../runner/health.js'),
+          rpcServer(runner, context),
+        ]);
+        const liveScope = await executionScope(config);
         const subscriptions = await startSubscriptions(
           runner,
           async (type, data) => {
-            if (eventTypes.includes(type as EventType))
+            if (EVENT_TYPE_SET.has(type))
               await events.append(type as EventType, data, {
-                scope: await executionScope(config),
+                scope: liveScope,
               });
             runner.logger.log(type === 'error' ? 'error' : 'info', type, {
               data,

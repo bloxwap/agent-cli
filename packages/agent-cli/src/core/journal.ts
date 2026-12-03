@@ -22,24 +22,30 @@ export async function journalTail(
   try {
     const { size } = await file.stat();
     if (!size) return { size, start: 0, tail: '', terminated: true };
-    const length = Math.min(size, MAX_JOURNAL_RECORD_BYTES + 1);
-    const buffer = Buffer.alloc(length);
-    await file.read(buffer, 0, length, size - length);
-    const terminated = buffer[length - 1] === 10;
-    const end = terminated ? length - 1 : length;
-    const newline = buffer.lastIndexOf(10, end - 1);
-    if (newline < 0 && size > length)
-      throw new AgentCliError(
-        'CONFIG_INVALID',
-        'Journal record exceeds size limit',
-        { path },
-      );
-    return {
-      size,
-      start: size - length + newline + 1,
-      tail: buffer.subarray(newline + 1, end).toString('utf8'),
-      terminated,
-    };
+    const maxLength = Math.min(size, MAX_JOURNAL_RECORD_BYTES + 1);
+    let length = Math.min(maxLength, 4096);
+    for (;;) {
+      const buffer = Buffer.allocUnsafe(length);
+      await file.read(buffer, 0, length, size - length);
+      const terminated = buffer[length - 1] === 10;
+      const end = terminated ? length - 1 : length;
+      const newline = end > 0 ? buffer.lastIndexOf(10, end - 1) : -1;
+      if (newline >= 0 || length === maxLength) {
+        if (newline < 0 && size > length)
+          throw new AgentCliError(
+            'CONFIG_INVALID',
+            'Journal record exceeds size limit',
+            { path },
+          );
+        return {
+          size,
+          start: size - length + newline + 1,
+          tail: buffer.subarray(newline + 1, end).toString('utf8'),
+          terminated,
+        };
+      }
+      length = Math.min(maxLength, length * 16);
+    }
   } finally {
     await file.close();
   }
@@ -49,9 +55,14 @@ export async function journalTail(
 export async function repairTornTail(
   path: string,
   now = Date.now(),
-): Promise<{ repaired: boolean; quarantine?: string }> {
-  const { tail, start, terminated } = await journalTail(path);
-  if (terminated) return { repaired: false };
+): Promise<{
+  repaired: boolean;
+  quarantine?: string;
+  tail: string;
+  size: number;
+}> {
+  const { tail, start, terminated, size } = await journalTail(path);
+  if (terminated) return { repaired: false, tail, size };
   let valid = false;
   try {
     JSON.parse(tail);
@@ -76,7 +87,13 @@ export async function repairTornTail(
   } finally {
     await file.close();
   }
-  return { repaired: true, ...(quarantine ? { quarantine } : {}) };
+  const after = valid ? { tail, size: start + Buffer.byteLength(tail) + 1 } : await journalTail(path);
+  return {
+    repaired: true,
+    ...(quarantine ? { quarantine } : {}),
+    tail: after.tail,
+    size: after.size,
+  };
 }
 
 export async function appendJournal(path: string, record: unknown) {
@@ -105,9 +122,10 @@ export async function appendOnce<T extends { eventId?: string }>(
   path: string,
   eventId: string,
   make: () => Promise<T>,
+  options: { skipRepair?: boolean } = {},
 ): Promise<T> {
   return withFileLock(path + '.lock', async () => {
-    await repairTornTail(path);
+    if (!options.skipRepair) await repairTornTail(path);
     const key = createHash('sha256').update(eventId).digest('hex');
     const index = `${path}.index/${key}.json`;
     let reservation: { offset: number; result?: T } | undefined;

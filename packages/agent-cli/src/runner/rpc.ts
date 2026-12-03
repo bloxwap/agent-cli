@@ -5,7 +5,7 @@ import {
   type Server,
   type Socket,
 } from 'node:net';
-import { chmod, unlink, lstat } from 'node:fs/promises';
+import { chmod, unlink, lstat, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -15,7 +15,7 @@ import {
   readStoredConfig,
   atomicWrite,
 } from '../core/config.js';
-import { resolveMode, type Mode } from '../core/mode.js';
+import { type Mode } from '../core/mode.js';
 import { AgentCliError, normalizeError } from '../errors/index.js';
 import { commands, type Context } from '../core/router.js';
 import { runningInfo, type Runner } from './lifecycle.js';
@@ -69,8 +69,18 @@ export async function rpcServer(
   let stopping = false;
   let queued = 0;
   let queuedBytes = 0;
-  const savedMode =
-    (await readStoredConfig(context.configPath))?.mode ?? 'live';
+  const cfgPath = context.configPath ?? join(stateDir(), 'config.json');
+  const resolvedCfgPath = resolve(cfgPath);
+  const readConfigFingerprint = () =>
+    stat(cfgPath, { bigint: true })
+      .then((s) => `${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`)
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return 'missing';
+        throw error;
+      });
+  const savedMode = (await readStoredConfig(cfgPath))?.mode ?? 'live';
+  let lastConfigFingerprint = await readConfigFingerprint();
+  let lastDiskMode: Mode | undefined = savedMode;
   const server = createServer((socket) => {
     if (stopping || sockets.size >= 128) {
       socket.destroy();
@@ -96,17 +106,21 @@ export async function rpcServer(
         const line = buffer.slice(0, end);
         buffer = buffer.slice(end + 1);
         // Health checks never wait behind a command or external service.
+        let preparsed: z.infer<typeof requestSchema> | undefined;
         try {
-          const ping = requestSchema.safeParse(JSON.parse(line));
-          if (ping.success && ping.data.method === 'runner.ping') {
-            socket.write(
-              JSON.stringify({
-                jsonrpc: '2.0',
-                id: ping.data.id,
-                result: { token: runner.info.token, pid: runner.info.pid },
-              }) + '\n',
-            );
-            continue;
+          const parsed = requestSchema.safeParse(JSON.parse(line));
+          if (parsed.success) {
+            if (parsed.data.method === 'runner.ping') {
+              socket.write(
+                JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: parsed.data.id,
+                  result: { token: runner.info.token, pid: runner.info.pid },
+                }) + '\n',
+              );
+              continue;
+            }
+            preparsed = parsed.data;
           }
         } catch {
           /* the queued parser returns a normalized error */
@@ -133,7 +147,8 @@ export async function rpcServer(
                   'RUNNER_NOT_RUNNING',
                   'Runner stopping',
                 );
-              const request = requestSchema.parse(JSON.parse(line));
+              const request =
+                preparsed ?? requestSchema.parse(JSON.parse(line));
               id = request.id;
               const metadata = request.params.__context as
                 | {
@@ -147,10 +162,7 @@ export async function rpcServer(
                 ((metadata.network &&
                   metadata.network !== runner.config.network) ||
                   (metadata.configPath &&
-                    resolve(metadata.configPath) !==
-                      resolve(
-                        context.configPath ?? join(stateDir(), 'config.json'),
-                      )))
+                    resolve(metadata.configPath) !== resolvedCfgPath))
               )
                 throw new AgentCliError(
                   'CONFIG_INVALID',
@@ -181,14 +193,16 @@ export async function rpcServer(
                   { runnerMode: pinned, requested: metadata.mode },
                 );
               {
-                const disk = await readStoredConfig(
-                  context.configPath ?? join(stateDir(), 'config.json'),
-                );
-                if (disk && disk.mode !== savedMode)
+                const fp = await readConfigFingerprint();
+                if (fp !== lastConfigFingerprint) {
+                  lastDiskMode = (await readStoredConfig(cfgPath))?.mode;
+                  lastConfigFingerprint = fp;
+                }
+                if (lastDiskMode && lastDiskMode !== savedMode)
                   throw new AgentCliError(
                     'CONFIG_INVALID',
                     'Runner mode does not match the saved config; restart the runner',
-                    { runnerMode: pinned, configMode: disk.mode },
+                    { runnerMode: pinned, configMode: lastDiskMode },
                   );
               }
               if (name === 'shutdown') {
@@ -405,9 +419,10 @@ export function rpcCall(
         socket.destroy(new Error('Oversize runner response'));
         return;
       }
-      if (!buffer.includes('\n')) return;
+      const newline = buffer.indexOf('\n');
+      if (newline < 0) return;
       try {
-        const response = JSON.parse(buffer.slice(0, buffer.indexOf('\n')));
+        const response = JSON.parse(buffer.slice(0, newline));
         if (response.jsonrpc !== '2.0' || response.id !== id)
           throw new Error('Invalid runner response');
         if (response.error) {
@@ -460,7 +475,12 @@ export async function routeToRunner(
   if (context.runner || !routedCommands.has(name))
     return { routed: false as const };
   const config = await loadConfig(context.configPath);
-  const mode = await resolveMode(context, name);
+  const mode: Mode =
+    context.paper === true || name === 'paper'
+      ? 'paper'
+      : context.paper === false
+        ? 'live'
+        : config.mode;
   // Paper commands always execute locally against the paper store; they must
   // never be routed to a live runner (or vice versa).
   if (mode === 'paper') return { routed: false as const };

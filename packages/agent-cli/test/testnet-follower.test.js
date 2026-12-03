@@ -22,11 +22,14 @@ async function ready(follower) {
 }
 
 test('stopping drains trailing stdout through close and is idempotent', async () => {
-  const follower = start(`
+  const follower = start(
+    `
     process.on('SIGTERM', () => { process.stdout.write(JSON.stringify({tail:'x'.repeat(262144)})+'\\n', () => process.exit(0)); });
     console.log(JSON.stringify({ready:true}));
     setInterval(() => {}, 1000);
-  `);
+  `,
+    { timeoutMs: 1000 },
+  );
   await ready(follower);
   const stopped = follower.stop();
   expect(follower.stop()).toBe(stopped);

@@ -18,6 +18,19 @@ export function assertTradeAction(action: string) {
 // L1 action contents are opaque here: this validates the envelope, not the hash
 // preimage. The command dispatch allowlist and Hyperliquid agent permissions are
 // separate controls; this check cannot decode connectionId.
+const ALLOWED_DOMAIN_KEYS = new Set([
+  'name',
+  'version',
+  'chainId',
+  'verifyingContract',
+]);
+const BYTES32_RE = /^0x[0-9a-fA-F]{64}$/;
+
+function hasUnexpectedDomainKey(domain: Record<string, unknown>) {
+  for (const key in domain) if (!ALLOWED_DOMAIN_KEYS.has(key)) return true;
+  return false;
+}
+
 export function assertAgentTypedData(
   data: Parameters<Signer['signTypedData']>[0],
   network: Config['network'],
@@ -29,10 +42,7 @@ export function assertAgentTypedData(
     String(data.domain.chainId) !== '1337' ||
     data.domain.verifyingContract?.toLowerCase() !==
       '0x0000000000000000000000000000000000000000' ||
-    Object.keys(data.domain).some(
-      (key) =>
-        !['name', 'version', 'chainId', 'verifyingContract'].includes(key),
-    ) ||
+    hasUnexpectedDomainKey(data.domain as Record<string, unknown>) ||
     data.primaryType !== 'Agent' ||
     !fields ||
     fields.length !== 2 ||
@@ -42,7 +52,7 @@ export function assertAgentTypedData(
     fields[1].type !== 'bytes32' ||
     data.message.source !== (network === 'mainnet' ? 'a' : 'b') ||
     typeof data.message.connectionId !== 'string' ||
-    !/^0x[0-9a-fA-F]{64}$/.test(data.message.connectionId)
+    !BYTES32_RE.test(data.message.connectionId)
   )
     throw new AgentCliError(
       'POLICY_REJECTED',

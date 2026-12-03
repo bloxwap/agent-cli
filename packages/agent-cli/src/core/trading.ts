@@ -12,11 +12,7 @@ import {
   assertApprovalIdentity,
   type Config,
 } from './config.js';
-import {
-  createClients,
-  type ExchangeAdapter,
-  type Market,
-} from './hlclient.js';
+import type { ExchangeAdapter, Market } from './hlclient.js';
 import { openSigner } from '../wallet/signer.js';
 import { nextNonce } from './nonce.js';
 import { hlInfo } from './http.js';
@@ -59,6 +55,7 @@ export async function tradingServices(
       'Runner signer belongs to a different approval identity; restart the runner',
     );
   const signer = activeRunner?.signer ?? (await openSigner(config));
+  const { createClients } = await import('./hlclient.js');
   const clients = createClients(config.network, signer, () =>
     nextNonce(signer.address),
   );
@@ -147,43 +144,45 @@ export async function checkRisk(
   services: TradingServices,
   ignoreOid?: number,
 ) {
-  const [market, state, orders, leverage, mids] = await Promise.all([
+  const needsDailyLoss =
+    config.limits.dailyLoss !== undefined && !intent.reduceOnly;
+  const [market, state, orders, leverage, mids, loss] = await Promise.all([
     services.market(intent.coin),
     services.state(),
     services.orders(),
     accountLeverageFrom(services, intent.coin),
     services.mids(),
+    needsDailyLoss ? requiredDailyLoss(services) : Promise.resolve('0'),
   ]);
   const mid = mids[intent.coin];
-  if (!mid || parseUsdc(mid, 18) <= 0n)
+  const midUnits = mid ? parseUsdc(mid, 18) : 0n;
+  if (!mid || midUnits <= 0n)
     throw new AgentCliError(
       'POLICY_REJECTED',
       'Current market valuation unavailable',
     );
-  intent = {
-    ...intent,
-    leverage,
-    valuationPrice:
-      parseUsdc(mid, 18) > parseUsdc(intent.price, 18) ? mid : intent.price,
-  };
+  const priceUnits = parseUsdc(intent.price, 18);
+  let valuationPrice = midUnits > priceUnits ? mid : intent.price;
+  let valuationUnits = midUnits > priceUnits ? midUnits : priceUnits;
   const position = state.assetPositions.find(
     (p) => p.position.coin === intent.coin,
   )?.position;
-  const open = orders.filter((o) => o.oid !== ignoreOid);
-  const pending = open.filter((o) => o.coin === intent.coin && !o.reduceOnly);
-  for (const order of pending)
-    if (parseUsdc(order.limitPx, 18) > parseUsdc(intent.valuationPrice!, 18))
-      intent.valuationPrice = order.limitPx;
-  const buys = pending
-      .filter((o) => o.side === 'B')
-      .reduce((sum, o) => sum + parseUsdc(o.sz, 18), 0n),
-    sells = pending
-      .filter((o) => o.side === 'A')
-      .reduce((sum, o) => sum + parseUsdc(o.sz, 18), 0n);
-  const loss =
-    config.limits.dailyLoss !== undefined && !intent.reduceOnly
-      ? await requiredDailyLoss(services)
-      : '0';
+  let openOrders = 0;
+  let buys = 0n;
+  let sells = 0n;
+  for (const order of orders) {
+    if (order.oid === ignoreOid) continue;
+    openOrders++;
+    if (order.coin !== intent.coin || order.reduceOnly) continue;
+    const limitUnits = parseUsdc(order.limitPx, 18);
+    if (limitUnits > valuationUnits) {
+      valuationUnits = limitUnits;
+      valuationPrice = order.limitPx;
+    }
+    if (order.side === 'B') buys += parseUsdc(order.sz, 18);
+    else if (order.side === 'A') sells += parseUsdc(order.sz, 18);
+  }
+  intent = { ...intent, leverage, valuationPrice };
   const logger = new Logger({
     level: config.logLevel,
     directory: join(config.mode === 'paper' ? paperDir() : stateDir(), 'logs'),
@@ -192,7 +191,7 @@ export async function checkRisk(
     return evaluateRisk(config, intent, {
       positionSize: position?.szi ?? '0',
       dailyLoss: loss,
-      openOrders: open.length,
+      openOrders,
       marketMaxLeverage: market.maxLeverage,
       pendingBuySize: formatUsdc(buys, 18),
       pendingSellSize: formatUsdc(sells, 18),
@@ -350,13 +349,18 @@ export function dailyLossFromPortfolio(
     );
   const midnight = new Date(now);
   midnight.setUTCHours(0, 0, 0, 0);
+  const midnightMs = midnight.getTime();
   const last = history.at(-1)!;
-  const initial = [...history]
-    .reverse()
-    .find(([time]) => time <= midnight.getTime());
+  let initial: [number, string] | undefined;
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i][0] <= midnightMs) {
+      initial = history[i];
+      break;
+    }
+  }
   if (
     !initial ||
-    midnight.getTime() - initial[0] > 60 * 60_000 ||
+    midnightMs - initial[0] > 60 * 60_000 ||
     now - last[0] > 5 * 60_000 ||
     history.some(
       ([time], index) =>

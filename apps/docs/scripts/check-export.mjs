@@ -6,7 +6,15 @@ const root = fileURLToPath(new URL('../out/', import.meta.url));
 const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? '';
 const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://bloxwap.github.io';
 const failures = [];
-const exists = async (path) => { try { return (await stat(path)).isFile(); } catch { return false; } };
+const existsCache = new Map();
+const exists = (path) => {
+  let pending = existsCache.get(path);
+  if (!pending) {
+    pending = stat(path).then((info) => info.isFile(), () => false);
+    existsCache.set(path, pending);
+  }
+  return pending;
+};
 async function walk(path) {
   const entries = await readdir(path, { withFileTypes: true });
   return (await Promise.all(entries.map(async (entry) => entry.isDirectory()
@@ -37,7 +45,7 @@ if (notFoundMarkdown.length < 20 || !/llms\.txt|sitemap|docs/.test(notFoundMarkd
 const files = (await walk(root)).filter((file) => extname(file) === '.html');
 let checked = 0;
 let socialCards = 0;
-for (const file of files) {
+await Promise.all(files.map(async (file) => {
   const html = await readFile(file, 'utf8');
   const name = relative(root, file).split(sep).join('/');
   // Social crawlers read exported HTML, so verify each public page's actual tags
@@ -98,7 +106,7 @@ for (const file of files) {
     }
     checked++;
   }
-}
+}));
 if (failures.length) throw new Error([...new Set(failures)].join('\n'));
 await writeFile(join(root, '.nojekyll'), '');
 await writeFile(join(root, '_docs-config.json'), JSON.stringify({ basePath }));

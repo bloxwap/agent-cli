@@ -15,7 +15,7 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "build": "node scripts/generate-skill.mjs && tsup src/cli.ts --format esm --clean && node scripts/finalize-build.mjs",
+    "build": "node scripts/generate-skill.mjs && tsup src/cli.ts --format esm --clean --no-config && node scripts/finalize-build.mjs",
     "lint": "oxlint .",
     "typecheck": "node scripts/tsc-or-tsrs.mjs --noEmit",
     "test": "vitest run",

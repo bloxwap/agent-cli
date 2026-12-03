@@ -24,20 +24,6 @@ register('deposit', {
       network: config.network,
       recipient: config.masterAddress ?? '',
     };
-    const selected = selectDeposit(
-      await readDeposits(),
-      input.depositId as string,
-      account,
-    );
-    if (
-      !selected ||
-      selected.network !== config.network ||
-      selected.recipient.toLowerCase() !== config.masterAddress?.toLowerCase()
-    )
-      throw new AgentCliError(
-        'CONFIG_INVALID',
-        'Deposit does not belong to the selected account and network',
-      );
     if (input.abandon)
       return abandonDeposit(input.depositId as string, undefined, account);
     if (input.signature && input.stepId)
@@ -45,14 +31,13 @@ register('deposit', {
         input.depositId as string,
         input.stepId as string,
         input.signature as string,
-        {
-          account: {
-            network: config.network,
-            recipient: config.masterAddress!,
-          },
-        },
+        { account },
       );
-    const deposit = selected;
+    const deposit = selectDeposit(
+      await readDeposits(),
+      input.depositId as string,
+      account,
+    );
     if (!deposit) throw new AgentCliError('CONFIG_INVALID', 'Unknown deposit');
     return { depositId: deposit.id, steps: signatureSteps(deposit) };
   },

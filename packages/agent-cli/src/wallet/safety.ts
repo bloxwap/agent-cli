@@ -1,23 +1,34 @@
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { AgentCliError } from '../errors/index.js';
-const words = new Set(wordlist);
+
+const HEX64_RE =
+  /(?:^|[^0-9a-fA-F])(?:0x)?[0-9a-fA-F]{64}(?=$|[^0-9a-fA-F])/;
+const WHITESPACE_RE = /\s+/;
+const EDGE_NON_ALPHA_RE = /^[^a-z]+|[^a-z]+$/g;
+const SECRET_KEY_RE = /private.?key|seed.?phrase|mnemonic/i;
+
+let words: Set<string> | null = null;
+function getWords() {
+  return (words ??= new Set(wordlist));
+}
+
 export function resemblesSecret(value: string) {
   const trimmed = value.trim();
-  if (
-    /(?:^|[^0-9a-fA-F])(?:0x)?[0-9a-fA-F]{64}(?=$|[^0-9a-fA-F])/.test(trimmed)
-  )
-    return true;
-  const tokens = trimmed
-    .toLowerCase()
-    .split(/\s+/)
-    .map((token) => token.replace(/^[^a-z]+|[^a-z]+$/g, ''));
-  for (let start = 0; start + 12 <= tokens.length; start++)
-    if (tokens.slice(start, start + 12).every((word) => words.has(word)))
-      return true;
-  return (
-    [12, 15, 18, 21, 24].includes(tokens.length) &&
-    tokens.every((word) => words.has(word))
-  );
+  if (HEX64_RE.test(trimmed)) return true;
+  if (!WHITESPACE_RE.test(trimmed)) return false;
+  const rawTokens = trimmed.split(WHITESPACE_RE);
+  if (rawTokens.length < 12) return false;
+  const wordSet = getWords();
+  let run = 0;
+  for (let i = 0; i < rawTokens.length; i++) {
+    const cleaned = rawTokens[i].toLowerCase().replace(EDGE_NON_ALPHA_RE, '');
+    if (cleaned.length >= 3 && cleaned.length <= 8 && wordSet.has(cleaned)) {
+      if (++run >= 12) return true;
+    } else {
+      run = 0;
+    }
+  }
+  return false;
 }
 export function assertSafeInput(value: unknown): void {
   if (typeof value === 'string' && resemblesSecret(value))
@@ -25,14 +36,16 @@ export function assertSafeInput(value: unknown): void {
       'POLICY_REJECTED',
       'Private keys and seed phrases are forbidden as command input; use external master signing or a local EOA key reference',
     );
-  if (Array.isArray(value)) value.forEach(assertSafeInput);
-  else if (value && typeof value === 'object')
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) assertSafeInput(value[i]);
+  } else if (value && typeof value === 'object') {
     for (const [key, field] of Object.entries(value)) {
-      if (/private.?key|seed.?phrase|mnemonic/i.test(key))
+      if (SECRET_KEY_RE.test(key))
         throw new AgentCliError(
           'POLICY_REJECTED',
           'Secret key input is forbidden',
         );
       assertSafeInput(field);
     }
+  }
 }

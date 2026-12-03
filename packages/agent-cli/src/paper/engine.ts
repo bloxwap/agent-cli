@@ -1,4 +1,5 @@
-import { SubscriptionClient, WebSocketTransport } from '@bloxwap/hyperliquid';
+import { SubscriptionClient } from '@bloxwap/hyperliquid/api/subscription/client';
+import { WebSocketTransport } from '@bloxwap/hyperliquid/transport/websocket';
 import WebSocket from 'ws';
 import { health } from '../runner/health.js';
 import { normalizeError } from '../errors/index.js';
@@ -253,11 +254,19 @@ export class PaperEngine {
       state.marks = marks;
       state.fundingRates = rates;
       state.marketAt = now;
-      const maxLeverage = new Map<string, number>();
-      for (const coin of new Set(
-        state.positions.map((position) => position.coin),
-      ))
-        maxLeverage.set(coin, await this.data.maxLeverageOf(coin));
+      const positionCoins = [
+        ...new Set(state.positions.map((position) => position.coin)),
+      ];
+      const maxLeverage = new Map<string, number>(
+        await Promise.all(
+          positionCoins.map(
+            async (coin): Promise<[string, number]> => [
+              coin,
+              await this.data.maxLeverageOf(coin),
+            ],
+          ),
+        ),
+      );
       const liquidated = liquidate(
         state,
         marks,

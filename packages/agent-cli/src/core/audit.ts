@@ -46,24 +46,28 @@ const auditSchema = z.object({
 const digest = (value: unknown) =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
+async function readAuditEntries(path: string): Promise<AuditEntry[]> {
+  try {
+    return (await readFile(path, 'utf8'))
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        const raw = JSON.parse(line);
+        auditSchema.parse(raw);
+        return raw as AuditEntry;
+      });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
 export async function readAudit(
   path = join(stateDir(), 'audit.jsonl'),
 ): Promise<AuditEntry[]> {
   return withFileLock(path + '.lock', async () => {
     await repairTornTail(path);
-    try {
-      return (await readFile(path, 'utf8'))
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => {
-          const raw = JSON.parse(line);
-          auditSchema.parse(raw);
-          return raw as AuditEntry;
-        });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-      throw error;
-    }
+    return readAuditEntries(path);
   });
 }
 export function verifyAudit(entries: AuditEntry[]) {
@@ -102,7 +106,7 @@ export class AuditStore {
       const repaired = await repairTornTail(this.path);
       const fingerprint = await this.fingerprint();
       if (!this.cached || this.cached.fingerprint !== fingerprint) {
-        const entries = await readAudit(this.path);
+        const entries = await readAuditEntries(this.path);
         verifyAudit(entries);
         this.cached = { fingerprint, last: entries.at(-1) };
       }
@@ -127,7 +131,7 @@ export class AuditStore {
           return { ...payload, hash: digest(payload) };
         };
         const entry = eventId
-          ? await appendOnce(this.path, eventId, make)
+          ? await appendOnce(this.path, eventId, make, { skipRepair: true })
           : await make();
         auditSchema.parse(entry);
         if (!eventId) await appendJournal(this.path, entry);
@@ -230,14 +234,17 @@ export function intentForFill(
   entries: AuditEntry[],
   fill: { oid?: unknown; cloid?: unknown },
 ) {
-  return [...entries].reverse().find((entry) => {
-    if (entry.cloid && entry.cloid === fill.cloid) return true;
-    return (
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry.cloid && entry.cloid === fill.cloid) return entry;
+    if (
       entry.stage === 'response' &&
       typeof fill.oid === 'number' &&
       entryOwnsOid(entry.data, fill.oid)
-    );
-  });
+    )
+      return entry;
+  }
+  return undefined;
 }
 export async function auditFill(fill: Record<string, unknown>, mode?: Mode) {
   const store = auditStoreFor(mode ?? context.getStore()?.mode);
@@ -249,7 +256,7 @@ export async function auditFill(fill: Record<string, unknown>, mode?: Mode) {
     // Compatibility for old, unscoped journals: repair before linkage lookup.
     linked = await withFileLock(store.path + '.lock', async () => {
       await repairTornTail(store.path);
-      const entries = await readAudit(store.path);
+      const entries = await readAuditEntries(store.path);
       verifyAudit(entries);
       return intentForFill(entries, fill);
     });

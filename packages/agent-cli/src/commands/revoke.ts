@@ -10,6 +10,7 @@ import {
 import { cancelOrders, cancelSchema } from './cancel.js';
 import { saveConfig, stateDir, type Config } from '../core/config.js';
 import {
+  approvalTemplate,
   newApproval,
   submitFreshApproval,
   resolvePendingApproval,
@@ -36,7 +37,10 @@ register('revoke', {
     return withTradeLock(config, async () => {
       if (!config.agentAddress)
         throw new AgentCliError('AGENT_NOT_APPROVED', 'No agent to revoke');
-      const previous = structuredClone(config);
+      const previous =
+        input.cancelOrders && !config.revoked
+          ? structuredClone(config)
+          : undefined;
       markRevoked(config);
       await saveConfig(config, context.configPath);
       if (activeRunner) {
@@ -45,18 +49,24 @@ register('revoke', {
       }
       // Local disable has committed before optional cancellation, nonce allocation,
       // signature validation or remote requests can fail.
-      if (input.cancelOrders && !previous.revoked)
+      if (previous)
         await cancelOrders(previous, cancelSchema.parse({ all: true }));
       const path = join(
         stateDir(),
         `revoke-${config.network}-${config.masterAddress?.toLowerCase()}-${config.agentAddress.toLowerCase()}.json`,
       );
-      const refresh = () =>
-        newApproval(config, 'approveAgent', {
-          agentAddress: '0x' + '0'.repeat(40),
-          agentName: config.agentName,
-        });
-      const pending = await resolvePendingApproval(path, refresh);
+      const fields = {
+        agentAddress: '0x' + '0'.repeat(40),
+        agentName: config.agentName,
+      };
+      const refresh = () => newApproval(config, 'approveAgent', fields);
+      const pending = await resolvePendingApproval(
+        path,
+        refresh,
+        Date.now(),
+        false,
+        approvalTemplate(config, 'approveAgent', fields),
+      );
       let exchangeRevoked = false;
       if (input.signature) {
         await submitFreshApproval(
@@ -84,12 +94,12 @@ register('revoke', {
           );
         exchangeRevoked = true;
         config.eoaKeyRef = undefined;
-      }
-      markRevoked(config);
-      await saveConfig(config, context.configPath);
-      if (activeRunner) {
-        activeRunner.signer = undefined;
-        Object.assign(activeRunner.config, config);
+        markRevoked(config);
+        await saveConfig(config, context.configPath);
+        if (activeRunner) {
+          activeRunner.signer = undefined;
+          Object.assign(activeRunner.config, config);
+        }
       }
       return {
         agentAddress: config.agentAddress,

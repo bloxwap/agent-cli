@@ -5,41 +5,59 @@ import { join } from 'node:path';
 import { stateDir } from './config.js';
 export const levels = { debug: 10, info: 20, warn: 30, error: 40 };
 export type Level = keyof typeof levels;
-export function redact(value: unknown): unknown {
+const SECRET_ENV_KEY_RE =
+  /secret|token|authorization|private.?key|password|api.?key|auth.?key|app.?key/i;
+const SECRET_FIELD_KEY_RE =
+  /secret|signature|token|authorization|private.?key|seed|mnemonic|password|app.?key|api.?key|auth.?key/i;
+const PEM_RE = /-----BEGIN [^-]+-----[\s\S]*?-----END [^-]+-----/g;
+const LONG_BASE64_RE = /[A-Za-z0-9+/]{80,}={0,2}/g;
+const LONG_HEX_RE = /(?:0x)?[a-fA-F0-9]{64,}/g;
+const BEARER_RE = /Bearer\s+\S+/gi;
+
+function envSecretValues(): string[] {
+  const values: string[] = [];
+  for (const key in process.env) {
+    if (!SECRET_ENV_KEY_RE.test(key)) continue;
+    const secret = process.env[key];
+    if (secret && secret.length >= 4) values.push(secret);
+  }
+  return values;
+}
+
+function redactWith(value: unknown, secrets: string[]): unknown {
   if (typeof value === 'string') {
     let safe = value;
-    for (const [key, secret] of Object.entries(process.env))
-      if (
-        /secret|token|authorization|private.?key|password|api.?key|auth.?key|app.?key/i.test(
-          key,
-        ) &&
-        secret &&
-        secret.length >= 4
-      )
-        safe = safe.split(secret).join('[REDACTED]');
+    for (let i = 0; i < secrets.length; i++) {
+      const secret = secrets[i];
+      if (safe.includes(secret)) safe = safe.replaceAll(secret, '[REDACTED]');
+    }
     return safe
-      .replace(
-        /-----BEGIN [^-]+-----[\s\S]*?-----END [^-]+-----/g,
-        '[REDACTED]',
-      )
-      .replace(/[A-Za-z0-9+/]{80,}={0,2}/g, '[REDACTED]')
-      .replace(/(?:0x)?[a-fA-F0-9]{64,}/g, '[REDACTED]')
-      .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]');
+      .replace(PEM_RE, '[REDACTED]')
+      .replace(LONG_BASE64_RE, '[REDACTED]')
+      .replace(LONG_HEX_RE, '[REDACTED]')
+      .replace(BEARER_RE, 'Bearer [REDACTED]');
   }
-
-  if (Array.isArray(value)) return value.map(redact);
-  if (value && typeof value === 'object')
-    return Object.fromEntries(
-      Object.entries(value).map(([key, v]) => [
-        key,
-        /secret|signature|token|authorization|private.?key|seed|mnemonic|password|app.?key|api.?key|auth.?key/i.test(
-          key,
-        )
-          ? '[REDACTED]'
-          : redact(v),
-      ]),
-    );
+  if (Array.isArray(value)) return value.map((item) => redactWith(item, secrets));
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, v] of Object.entries(value))
+      out[key] = SECRET_FIELD_KEY_RE.test(key)
+        ? '[REDACTED]'
+        : redactWith(v, secrets);
+    return out;
+  }
   return value;
+}
+
+export function redact(value: unknown): unknown {
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === 'number' ||
+    typeof value === 'boolean'
+  )
+    return value;
+  return redactWith(value, envSecretValues());
 }
 export class Logger {
   private queue: Promise<void> = Promise.resolve();

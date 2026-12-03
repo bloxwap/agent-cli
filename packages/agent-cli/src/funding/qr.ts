@@ -1,4 +1,3 @@
-import QRCode from 'qrcode';
 import { writeFile } from 'node:fs/promises';
 export async function renderQr(
   value: string,
@@ -9,24 +8,22 @@ export async function renderQr(
   } = {},
 ) {
   if (options.enabled === false) return { qrAscii: null, qrPath: null };
-  const qrAscii = await QRCode.toString(value, {
+  const { default: QRCode } = await import('qrcode');
+  const terminalPromise = QRCode.toString(value, {
     type: 'terminal',
     small: true,
   });
-  (options.stderr ?? ((value) => process.stderr.write(value)))(qrAscii + '\n');
-  if (options.path) {
-    if (options.path.endsWith('.svg'))
-      await writeFile(
-        options.path,
-        await QRCode.toString(value, { type: 'svg' }),
-        { mode: 0o600 },
-      );
-    else
-      await writeFile(
-        options.path,
-        await QRCode.toBuffer(value, { type: 'png' }),
-        { mode: 0o600 },
-      );
-  }
+  const filePromise = options.path
+    ? options.path.endsWith('.svg')
+      ? QRCode.toString(value, { type: 'svg' })
+      : QRCode.toBuffer(value, { type: 'png' })
+    : undefined;
+  const [qrAscii, fileContent] = await Promise.all([
+    terminalPromise,
+    filePromise,
+  ]);
+  (options.stderr ?? ((text) => process.stderr.write(text)))(qrAscii + '\n');
+  if (options.path && fileContent !== undefined)
+    await writeFile(options.path, fileContent, { mode: 0o600 });
   return { qrAscii, qrPath: options.path ?? null };
 }

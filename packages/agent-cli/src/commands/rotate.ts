@@ -21,6 +21,7 @@ import {
 import { prepareEoaAgent } from '../wallet/eoa.js';
 import { openSigner } from '../wallet/signer.js';
 import {
+  approvalTemplate,
   newApproval,
   submitApproval,
   isFreshApproval,
@@ -189,11 +190,11 @@ register('rotate', {
       }
       validateApproval(current.network, rotation.approval);
       validateApproval(current.network, rotation.revoke);
-      const expectedApproval = await newApproval(current, 'approveAgent', {
+      const expectedApproval = approvalTemplate(current, 'approveAgent', {
         agentAddress: rotation.next.agentAddress,
         agentName: `${rotation.next.agentName} valid_until ${rotation.next.agentExpiry}`,
       });
-      const expectedRevoke = await newApproval(current, 'approveAgent', {
+      const expectedRevoke = approvalTemplate(current, 'approveAgent', {
         agentAddress: '0x' + '0'.repeat(40),
         agentName: rotation.old.agentName,
       });
@@ -207,6 +208,7 @@ register('rotate', {
           'CONFIG_INVALID',
           'Rotation approval does not match the stored handoff',
         );
+      let rotationDirty = false;
       if (!rotation.swapped && !isFreshApproval(rotation.approvalCreatedAt)) {
         const now = Date.now();
         rotation.approval = await newApproval(current, 'approveAgent', {
@@ -215,8 +217,9 @@ register('rotate', {
         });
         rotation.approvalCreatedAt = now;
         rotation.approvalExpiresAt = now + APPROVAL_MAX_AGE_MS;
-        await atomicWrite(path, JSON.stringify(rotation));
-        if (input.signature)
+        rotationDirty = true;
+        if (input.signature) {
+          await atomicWrite(path, JSON.stringify(rotation));
           throw new AgentCliError(
             'CONFIG_INVALID',
             'Approval payload expired; sign the regenerated payload',
@@ -225,6 +228,7 @@ register('rotate', {
               approval: rotation.approval,
             },
           );
+        }
       }
       if (!rotation.revoked && !isFreshApproval(rotation.revokeCreatedAt)) {
         const now = Date.now();
@@ -234,8 +238,9 @@ register('rotate', {
         });
         rotation.revokeCreatedAt = now;
         rotation.revokeExpiresAt = now + APPROVAL_MAX_AGE_MS;
-        await atomicWrite(path, JSON.stringify(rotation));
-        if (input.revokeSignature)
+        rotationDirty = true;
+        if (input.revokeSignature) {
+          await atomicWrite(path, JSON.stringify(rotation));
           throw new AgentCliError(
             'CONFIG_INVALID',
             'Revoke payload expired; sign the regenerated payload',
@@ -244,7 +249,9 @@ register('rotate', {
               revokeApproval: rotation.revoke,
             },
           );
+        }
       }
+      if (rotationDirty) await atomicWrite(path, JSON.stringify(rotation));
       const refreshSigned = async (
         kind: 'approval' | 'revoke',
         signature: string,
@@ -309,6 +316,7 @@ register('rotate', {
         await refreshSigned('approval', input.signature as string);
         verified = await verifyNext();
       }
+      let swappedNow = false;
       if (!rotation.swapped && (verified || input.signature)) {
         await rotationHandoff(rotation, {
           verify: async () => verified,
@@ -331,6 +339,7 @@ register('rotate', {
               activeRunner.config.approved = true;
               activeRunner.config.revoked = false;
             }
+            swappedNow = true;
             await events.append('runner_state', {
               scope: `${current.network}:${current.masterAddress!.toLowerCase()}`,
               rotation: {
@@ -342,7 +351,7 @@ register('rotate', {
           persist: () => atomicWrite(path, JSON.stringify(rotation)),
         });
       }
-      if (rotation.swapped) {
+      if (rotation.swapped && !swappedNow) {
         if (!verified)
           throw new AgentCliError(
             'AGENT_NOT_APPROVED',

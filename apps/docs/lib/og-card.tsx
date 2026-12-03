@@ -18,7 +18,9 @@ const bar: [color: string, share: number][] = [[colors.action.srgb, 62], [colors
 const assets = Promise.all([
   readOgFont('BloxwapSans-Bold.ttf'),
   readOgFont('BloxwapSans-Black.ttf'),
-  readFile(join(process.cwd(), '../../packages/agent-cli/package.json'), 'utf8'),
+  readFile(join(process.cwd(), '../../packages/agent-cli/package.json'), 'utf8').then(
+    (manifest) => JSON.parse(manifest) as { version: string; dependencies?: Record<string, string> },
+  ),
 ]);
 
 /** Lucide-style 24px stroke icons, inlined so the renderer needs no icon font or component. */
@@ -56,12 +58,13 @@ export async function renderSocialCard(options: {
   category: string;
   home?: boolean;
 }): Promise<ImageResponse> {
-  const [bold, black, manifest] = await assets;
-  const pkg = JSON.parse(manifest) as { version: string; dependencies?: Record<string, string> };
-  const stats: [icon: string, value: string, label: string][] = [
-    ['dependencies', String(Object.keys(pkg.dependencies ?? {}).length), 'Dependencies'],
-    ['version', `v${pkg.version}`, 'Latest'],
-  ];
+  const [bold, black, pkg] = await assets;
+  const stats: [icon: string, value: string, label: string][] = options.home
+    ? [
+        ['dependencies', String(Object.keys(pkg.dependencies ?? {}).length), 'Dependencies'],
+        ['version', `v${pkg.version}`, 'Latest'],
+      ]
+    : [];
   const title = clamp(options.title, 60);
   const description = clamp(options.description, 150);
   const fontSize = options.home || title.length <= 20 ? 84 : title.length <= 34 ? 72 : 60;

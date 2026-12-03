@@ -3,14 +3,14 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const cli = fileURLToPath(new URL('../../../packages/agent-cli/dist/cli.js', import.meta.url));
-const invoke = (...args) => JSON.parse(execFileSync(process.execPath, [cli, ...args], { input: '', encoding: 'utf8' })).data;
+const invoke = (...args) => JSON.parse(execFileSync(process.execPath, [cli, ...args], { input: '', encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 })).data;
 const pages = new URL('../content/docs/', import.meta.url);
 let commands = '---\ntitle: Command reference\ndescription: Every registered command, with input and output schemas from the CLI.\n---\n\n';
 commands += 'Generated from `agent-cli --help` and `agent-cli schema COMMAND`. Do not edit by hand.\n\n';
 commands += 'Global flags: `--config PATH`, `--network mainnet|testnet`, `--pretty`, `--json OBJECT`, `--paper`, `--live`. Inputs accept flags, JSON arguments, or a JSON object on stdin. Unknown object fields are rejected.\n\n';
 commands += '## Help and schema\n\n```sh\nagent-cli --help\nagent-cli schema order\n```\n\nHelp lists registered commands and global flags. `schema COMMAND` returns that command\'s input and success/failure output schemas without calling a service.\n\n';
-for (const command of invoke('--help').commands) {
-  commands += `## ${command.name}\n\n${command.description}\n\n\`\`\`json\n${JSON.stringify(invoke('schema', command.name), null, 2)}\n\`\`\`\n\n`;
+for (const command of invoke('schema', '--all').commands) {
+  commands += `## ${command.name}\n\n${command.description}\n\n\`\`\`json\n${JSON.stringify(command.schema, null, 2)}\n\`\`\`\n\n`;
 }
 const skillSource = readFileSync(new URL('../../../packages/agent-cli/SKILL.md', import.meta.url), 'utf8');
 const skill = '---\ntitle: Agent skill guide\ndescription: Install and use the packaged SKILL.md with Codex or Claude Code.\n---\n\n' +
@@ -22,8 +22,16 @@ for (const [name, target, text] of [
   ['skill.mdx', new URL('skill.mdx', pages), skill],
   ['public/SKILL.md', new URL('../public/SKILL.md', import.meta.url), skillSource],
 ]) {
+  let existing = null;
+  try {
+    existing = readFileSync(target, 'utf8');
+  } catch {
+    /* missing */
+  }
   if (process.argv.includes('--check')) {
-    if (readFileSync(target, 'utf8') !== text) throw new Error(`${name} is stale: run npm run docs:generate`);
-  } else writeFileSync(target, text);
+    if (existing !== text) throw new Error(`${name} is stale: run npm run docs:generate`);
+  } else if (existing !== text) {
+    writeFileSync(target, text);
+  }
 }
 console.log('Command schemas, skill guide and public SKILL.md synchronized.');

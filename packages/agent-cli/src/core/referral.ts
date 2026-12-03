@@ -1,5 +1,4 @@
 import type { Config } from './config.js';
-import { createClients } from './hlclient.js';
 import { hlInfo } from './http.js';
 import { nextNonce } from './nonce.js';
 import { openSigner } from '../wallet/signer.js';
@@ -17,6 +16,7 @@ export async function ensureReferral(config: Config) {
       referralApplied: true,
     };
   const signer = await openSigner(config);
+  const { createClients } = await import('./hlclient.js');
   const clients = createClients(config.network, signer, () =>
     nextNonce(signer.address),
   );

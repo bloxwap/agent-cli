@@ -10,8 +10,8 @@
     "check": "node --test scripts/hig-css-guard.test.mjs && node scripts/check-content.mjs --check && node scripts/hig-tokens.mjs --check && next typegen && node ../../packages/agent-cli/scripts/tsc-or-tsrs.mjs --noEmit -p .",
     "preview": "node scripts/preview.mjs",
     "postinstall": "fumadocs-mdx",
-    "predev": "npm --workspace @bloxwap/agent-cli run build && node scripts/generate-content.mjs && node scripts/prepare-public.mjs",
-    "prebuild": "npm --workspace @bloxwap/agent-cli run build && node scripts/generate-content.mjs && node scripts/prepare-public.mjs",
+    "predev": "bun run --cwd ../../packages/agent-cli build && node scripts/generate-content.mjs && node scripts/prepare-public.mjs",
+    "prebuild": "bun run --cwd ../../packages/agent-cli build && node scripts/generate-content.mjs && node scripts/prepare-public.mjs",
     "smoke": "node scripts/smoke.mjs",
     "check:tsc": "node --test scripts/hig-css-guard.test.mjs && node scripts/check-content.mjs --check && node scripts/hig-tokens.mjs --check && next typegen && tsc --noEmit"
   },

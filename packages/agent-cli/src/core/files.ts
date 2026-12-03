@@ -54,6 +54,6 @@ export async function atomicWrite(path: string, data: string) {
       );
     throw error;
   } finally {
-    await unlink(temporary).catch(() => {});
+    if (!renamed) await unlink(temporary).catch(() => {});
   }
 }

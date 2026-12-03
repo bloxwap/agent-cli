@@ -102,8 +102,7 @@ export class RelayClient {
     }
   }
 }
-export function parseQuote(quote: RelayQuote) {
-  quote = quoteSchema.parse(quote);
+function parseQuoteValidated(quote: RelayQuote) {
   const deposit = quote.steps.find((step) => step.depositAddress);
   if (!deposit?.requestId)
     throw mapRelayError('Quote missing deposit address/requestId');
@@ -123,6 +122,9 @@ export function parseQuote(quote: RelayQuote) {
     steps: quote.steps,
   };
 }
+export function parseQuote(quote: RelayQuote) {
+  return parseQuoteValidated(quoteSchema.parse(quote));
+}
 
 export const relayStatusSchema = z
   .object({
@@ -141,7 +143,7 @@ export function validateQuote(
   decimals: number,
   now = Date.now(),
 ) {
-  quoteSchema.parse(quote);
+  quote = quoteSchema.parse(quote);
   const input = quote.details.currencyIn,
     output = quote.details.currencyOut;
   const matches =
@@ -156,7 +158,7 @@ export function validateQuote(
     output.currency.decimals === 8 &&
     typeof quote.details.recipient === 'string' &&
     quote.details.recipient.toLowerCase() === request.recipient.toLowerCase();
-  const parsed = parseQuote(quote);
+  const parsed = parseQuoteValidated(quote);
   const validAddress = request.originCurrency.startsWith('0x')
     ? /^0x[0-9a-f]{40}$/i.test(parsed.depositAddress)
     : /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(parsed.depositAddress);

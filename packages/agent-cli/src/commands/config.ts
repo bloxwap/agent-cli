@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { register } from '../core/router.js';
-import { loadConfig, saveConfig, migrate } from '../core/config.js';
+import { loadConfig, saveConfig } from '../core/config.js';
 import { AgentCliError } from '../errors/index.js';
 register('config', {
   description: 'Get, set or validate local configuration',
@@ -84,8 +84,6 @@ register('config', {
     )
       throw new AgentCliError('CONFIG_INVALID', 'Invalid key');
     cursor[parts.at(-1)!] = parsed;
-    const validated = migrate(updated);
-    await saveConfig(validated, context.configPath);
-    return validated;
+    return saveConfig(updated, context.configPath);
   },
 });

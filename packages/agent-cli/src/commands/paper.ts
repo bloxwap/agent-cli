@@ -8,26 +8,30 @@ import {
   paperData,
   type PaperData,
 } from '../paper/services.js';
-import {
-  accountEquity,
-  liquidationPx,
-  rolloverDay,
-} from '../paper/simulator.js';
+import { accountEquity, rolloverDay } from '../paper/simulator.js';
 import { formatUsdc, parseUsdc } from '../funding/amounts.js';
 import { AgentCliError } from '../errors/index.js';
 export async function paperSummary(
   store: PaperStore,
   data: PaperData = paperData(),
 ) {
-  const marks = await data.marks();
-  const state = await store.update((state) => {
-    rolloverDay(state, marks, Date.now());
-    return structuredClone(state);
-  });
-  const maxLeverageOf = async (coin: string) => data.maxLeverageOf(coin);
-  const resolved = new Map<string, number>();
-  for (const coin of new Set(state.positions.map((p) => p.coin)))
-    resolved.set(coin, await maxLeverageOf(coin));
+  const [loaded, marks] = await Promise.all([store.load(), data.marks()]);
+  const now = Date.now();
+  const midnight = Math.floor(now / 86_400_000) * 86_400_000;
+  const state =
+    loaded.dayStartAt < midnight
+      ? await store.update((s) => {
+          rolloverDay(s, marks, now);
+          return structuredClone(s);
+        })
+      : loaded;
+  const coins = [...new Set(state.positions.map((p) => p.coin))];
+  const leverages = await Promise.all(
+    coins.map((coin) => data.maxLeverageOf(coin)),
+  );
+  const resolved = new Map<string, number>(
+    coins.map((coin, index) => [coin, leverages[index]]),
+  );
   const equity = accountEquity(state, marks);
   const account = paperAccountState(
     state,
@@ -59,10 +63,7 @@ export async function paperSummary(
       entryPrice: p.entryPx,
       markPrice: marks[p.coin] ?? null,
       unrealizedPnl: p.unrealizedPnl,
-      liquidationPrice: liquidationPx(
-        state.positions.find((position) => position.coin === p.coin)!,
-        resolved.get(p.coin) ?? 1,
-      ),
+      liquidationPrice: p.liquidationPx,
       leverage: String(p.leverage.value),
       marginMode: p.leverage.type,
     })),

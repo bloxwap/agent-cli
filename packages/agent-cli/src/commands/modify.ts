@@ -11,7 +11,7 @@ import {
   withTradeLock,
   type TradingServices,
 } from '../core/trading.js';
-import { roundSize, roundPrice } from '../core/hlclient.js';
+import { roundSize, roundPrice, type Market } from '../core/meta.js';
 import { AgentCliError } from '../errors/index.js';
 const modification = z.object({
   oid: z.number().int().positive().optional(),
@@ -41,27 +41,67 @@ async function modifyLocked(
   const clients = services ?? (await servicesForMode(config));
   const orders = await clients.orders();
   const staged = [...orders];
-  const stagedServices = { ...clients, orders: async () => staged };
+  const byOid = new Map<number, { order: (typeof orders)[number]; index: number }>();
+  const byCloid = new Map<
+    string,
+    { order: (typeof orders)[number]; index: number }
+  >();
+  for (let i = 0; i < orders.length; i++) {
+    const order = orders[i];
+    byOid.set(order.oid, { order, index: i });
+    if (order.cloid) byCloid.set(order.cloid, { order, index: i });
+  }
   const requests = input.modifications ?? [input];
-  const originals = requests.map((request) => {
+  const matched = requests.map((request) => {
     if (!request.oid && !request.cloid)
       throw new AgentCliError('CONFIG_INVALID', 'Specify oid or cloid');
-    const original = orders.find((o) =>
-      request.oid ? o.oid === request.oid : o.cloid === request.cloid,
-    );
-    if (!original)
+    const entry = request.oid
+      ? byOid.get(request.oid)
+      : byCloid.get(request.cloid!);
+    if (!entry)
       throw new AgentCliError('ORDER_NOT_FOUND', 'Resting order absent');
-    return original;
+    return entry;
   });
   await assertCanTrade(config, {
     reduceOnly:
-      originals.length > 0 && originals.every((order) => order.reduceOnly),
+      matched.length > 0 && matched.every((entry) => entry.order.reduceOnly),
   });
-  if (originals.some((order) => !order.reduceOnly))
+  if (matched.some((entry) => !entry.order.reduceOnly))
     await reconcilePendingOrders(config, clients.orderByCloid);
+  // Batch modifies hold withTradeLock; memoize account/market snapshots once per batch.
+  let statePromise: ReturnType<TradingServices['state']> | undefined;
+  let midsPromise: ReturnType<TradingServices['mids']> | undefined;
+  let dailyLossPromise: Promise<string> | undefined;
+  const marketCache = new Map<string, Promise<Market>>();
+  const leverageCache = new Map<string, Promise<number>>();
+  const stagedServices: TradingServices = {
+    ...clients,
+    orders: async () => staged,
+    state: () => (statePromise ??= clients.state()),
+    mids: () => (midsPromise ??= clients.mids()),
+    dailyLoss: clients.dailyLoss
+      ? () => (dailyLossPromise ??= clients.dailyLoss!())
+      : undefined,
+    market: (coin) => {
+      let promise = marketCache.get(coin);
+      if (!promise) {
+        promise = clients.market(coin);
+        marketCache.set(coin, promise);
+      }
+      return promise;
+    },
+    assetLeverage: (coin) => {
+      let promise = leverageCache.get(coin);
+      if (!promise) {
+        promise = clients.assetLeverage(coin);
+        leverageCache.set(coin, promise);
+      }
+      return promise;
+    },
+  };
   const modifies: Record<string, unknown>[] = [];
   for (const [requestIndex, request] of requests.entries()) {
-    const original = originals[requestIndex];
+    const { order: original, index } = matched[requestIndex];
     if (
       original.isTrigger &&
       (!original.triggerPx ||
@@ -71,7 +111,7 @@ async function modifyLocked(
         'UPSTREAM_ERROR',
         'Trigger order metadata incomplete',
       );
-    const market = await clients.market(original.coin);
+    const market = await stagedServices.market(original.coin);
     const size = roundSize(request.size ?? original.sz, market.szDecimals);
     const price = roundPrice(
       request.price ?? original.limitPx,
@@ -90,7 +130,6 @@ async function modifyLocked(
       stagedServices,
       original.oid,
     );
-    const index = staged.findIndex((order) => order.oid === original.oid);
     staged[index] = { ...original, sz: size, limitPx: price };
     modifies.push({
       oid: request.cloid ?? original.oid,

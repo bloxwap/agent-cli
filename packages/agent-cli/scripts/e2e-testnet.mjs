@@ -10,7 +10,6 @@ import {
 import { resolve, join } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { generatePrivateKey } from 'viem/accounts';
 import { testnetLifecycle } from './testnet-lifecycle.mjs';
 import {
   requireTestnetEnvironment,
@@ -89,11 +88,7 @@ let follower;
 let runnerPid;
 let nonce = 0;
 const agents = new Map();
-// Bring-your-own agent keys: the harness plays the user and supplies two
-// disposable EOA keys (initial and rotated) by environment reference only.
-const agentKeys = Object.fromEntries(
-  testnetAgentKeyNames.map((name) => [name, generatePrivateKey()]),
-);
+let agentKeys = {};
 function command(name, input = {}) {
   const result = spawnSync(
     process.execPath,
@@ -180,6 +175,12 @@ function fail(stage) {
 }
 try {
   const configuration = requireTestnetEnvironment(process.env);
+  // Bring-your-own agent keys: the harness plays the user and supplies two
+  // disposable EOA keys (initial and rotated) by environment reference only.
+  const { generatePrivateKey } = await import('viem/accounts');
+  agentKeys = Object.fromEntries(
+    testnetAgentKeyNames.map((name) => [name, generatePrivateKey()]),
+  );
   // Config paths do not isolate sockets/journals. Use a clean OS account or
   // container, keeping the production state location unchanged at ~/.bloxwap.
   if (existsSync(directory))

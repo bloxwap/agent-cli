@@ -1,4 +1,5 @@
-import { SubscriptionClient, WebSocketTransport } from '@bloxwap/hyperliquid';
+import { SubscriptionClient } from '@bloxwap/hyperliquid/api/subscription/client';
+import { WebSocketTransport } from '@bloxwap/hyperliquid/transport/websocket';
 import WebSocket from 'ws';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
@@ -45,14 +46,15 @@ export class Subscriptions {
   private queue = Promise.resolve();
   private stopped = false;
   private stopping?: Promise<void>;
+  private cachedCursorPath?: string;
   private get scope() {
     return `${this.runner.config.network}:${this.runner.config.masterAddress?.toLowerCase() ?? 'uninitialized'}`;
   }
   private get cursorPath() {
-    return join(
+    return (this.cachedCursorPath ??= join(
       this.runner.directory,
       `subscriptions-${createHash('sha256').update(this.scope).digest('hex')}.json`,
-    );
+    ));
   }
   private subscriptions: { unsubscribe: () => Promise<void> }[] = [];
   constructor(
@@ -105,18 +107,26 @@ export class Subscriptions {
           await this.backend.subscribe(type, params, (data) => {
             if (this.stopped) return;
             this.lastMessage = Date.now();
-            this.enqueue(async () => {
-              if (type === 'userFills') {
+            if (type === 'userFills') {
+              this.enqueue(async () => {
                 for (const fill of (data as { fills: Fill[] }).fills)
                   await this.fill(fill);
-              } else if (type === 'userEvents' && 'fills' in (data as object)) {
+              });
+            } else if (
+              type === 'userEvents' &&
+              data &&
+              typeof data === 'object' &&
+              'fills' in data
+            ) {
+              this.enqueue(async () => {
                 for (const fill of (data as { fills: Fill[] }).fills)
                   await this.fill(fill);
-              } else if (type === 'orderUpdates')
-                await this.emit('order_update', data);
-              else if (type === 'clearinghouseState')
-                await this.emit('position_change', data);
-            });
+              });
+            } else if (type === 'orderUpdates') {
+              this.enqueue(() => this.emit('order_update', data));
+            } else if (type === 'clearinghouseState') {
+              this.enqueue(() => this.emit('position_change', data));
+            }
           }),
         );
       }
@@ -142,8 +152,15 @@ export class Subscriptions {
   }
   private async journalTids() {
     try {
-      return (await readEvents(join(this.runner.directory, 'events.jsonl')))
-        .filter((event) => event.type === 'fill' && event.scope === this.scope)
+      return (
+        await readEvents(
+          join(this.runner.directory, 'events.jsonl'),
+          0,
+          ['fill'],
+          Number.POSITIVE_INFINITY,
+          this.scope,
+        )
+      )
         .map((event) => (event.data as { tid?: unknown }).tid)
         .filter((tid): tid is number => typeof tid === 'number');
     } catch (error) {
@@ -224,7 +241,9 @@ export function sdkBackend(config: Config): Backend {
         });
         fills.push(...batch);
         if (batch.length < 2000) return fills;
-        const last = Math.max(...batch.map((fill) => fill.time));
+        let last = -Infinity;
+        for (let i = 0; i < batch.length; i++)
+          if (batch[i].time > last) last = batch[i].time;
         if (last <= startTime)
           throw new Error('Fill backfill cannot advance; inspect gap');
         startTime = last;

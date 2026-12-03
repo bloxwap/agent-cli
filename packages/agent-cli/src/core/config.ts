@@ -141,9 +141,7 @@ export async function refreshConfig(config: Config) {
   const source = sources.get(config);
   if (!source) return config;
   const latest = await loadConfig(source.path);
-  if (
-    ((await readStoredConfig(source.path))?.mode ?? 'live') !== source.savedMode
-  )
+  if ((sources.get(latest)?.savedMode ?? 'live') !== source.savedMode)
     throw new AgentCliError(
       'CONFIG_INVALID',
       'Saved mode changed while the command was pending; retry with the intended mode',
@@ -225,23 +223,33 @@ export async function loadConfig(
 ): Promise<Config> {
   const config = (await readStoredConfig(path)) ?? migrate({});
   const savedMode = config.mode;
-  for (const [name, key] of Object.entries({
-    BLOXWAP_NETWORK: 'network',
-    BLOXWAP_MODE: 'mode',
-    BLOXWAP_LOG_LEVEL: 'logLevel',
-    BLOXWAP_MASTER_ADDRESS: 'masterAddress',
-  })) {
-    if (env[name]) Object.assign(config, { [key]: env[name] });
+  let overridden = false;
+  for (const [name, key] of [
+    ['BLOXWAP_NETWORK', 'network'],
+    ['BLOXWAP_MODE', 'mode'],
+    ['BLOXWAP_LOG_LEVEL', 'logLevel'],
+    ['BLOXWAP_MASTER_ADDRESS', 'masterAddress'],
+  ] as const) {
+    if (env[name]) {
+      Object.assign(config, { [key]: env[name] });
+      overridden = true;
+    }
   }
-  if (env.BLOXWAP_REFERRAL_CODE !== undefined)
+  if (env.BLOXWAP_REFERRAL_CODE !== undefined) {
     config.referralCode = env.BLOXWAP_REFERRAL_CODE;
-  if (env.BLOXWAP_BUILDER_ADDRESS !== undefined)
+    overridden = true;
+  }
+  if (env.BLOXWAP_BUILDER_ADDRESS !== undefined) {
     config.builder.address = env.BLOXWAP_BUILDER_ADDRESS;
-  if (env.BLOXWAP_BUILDER_FEE !== undefined)
+    overridden = true;
+  }
+  if (env.BLOXWAP_BUILDER_FEE !== undefined) {
     config.builder.fee = env.BLOXWAP_BUILDER_FEE.trim()
       ? Number(env.BLOXWAP_BUILDER_FEE)
       : NaN;
-  const result = migrate(config);
+    overridden = true;
+  }
+  const result = overridden ? migrate(config) : config;
   if (result.approved && result.approval) assertApprovalIdentity(result);
   sources.set(result, { path: resolve(path), savedMode });
   return result;

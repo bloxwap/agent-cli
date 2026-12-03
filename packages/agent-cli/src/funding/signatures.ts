@@ -11,18 +11,21 @@ import {
   type Deposit,
 } from './store.js';
 export function signatureSteps(deposit: Deposit) {
+  const completed = new Set(deposit.completedSteps);
   return deposit.quote.steps.flatMap((step) =>
     step.kind === 'signature'
-      ? step.items.map((item, index) => ({
-          id: `${step.id}:${index}`,
-          requiresSignature: !deposit.completedSteps.includes(
-            `${step.id}:${index}`,
-          ),
-          payload: signaturePayload(item.data.sign),
-          deeplink: `ethereum:${deposit.recipient}?request=${encodeURIComponent(JSON.stringify(signaturePayload(item.data.sign)))}`,
-          post: item.data.post,
-          check: item.check,
-        }))
+      ? step.items.map((item, index) => {
+          const id = `${step.id}:${index}`;
+          const payload = signaturePayload(item.data.sign);
+          return {
+            id,
+            requiresSignature: !completed.has(id),
+            payload,
+            deeplink: `ethereum:${deposit.recipient}?request=${encodeURIComponent(JSON.stringify(payload))}`,
+            post: item.data.post,
+            check: item.check,
+          };
+        })
       : [],
   );
 }
@@ -94,12 +97,13 @@ export async function submitDepositSignature(
       (deposit.network === 'testnet'
         ? 'https://api.testnets.relay.link'
         : 'https://api.relay.link');
+    const baseOrigin = new URL(base).origin;
     const url = new URL(post.endpoint, base);
     const claim = deposit.stepClaims?.[stepId];
     if (claim) {
       if (step.check?.method === 'GET') {
         const checkUrl = new URL(step.check.endpoint, base);
-        if (checkUrl.origin !== new URL(base).origin)
+        if (checkUrl.origin !== baseOrigin)
           throw new AgentCliError(
             'POLICY_REJECTED',
             'Untrusted signature status destination',
@@ -123,7 +127,7 @@ export async function submitDepositSignature(
         false,
       );
     }
-    if (url.origin !== new URL(base).origin)
+    if (url.origin !== baseOrigin)
       throw new AgentCliError(
         'POLICY_REJECTED',
         'Untrusted signature destination',
@@ -149,7 +153,7 @@ export async function submitDepositSignature(
         false,
       );
     }
-    let steps = signatureSteps(deposit);
+    let steps: ReturnType<typeof signatureSteps> = [];
     await updateDeposits(options.path, (fresh) => {
       const current = selectDeposit(fresh, depositId, options.account);
       if (!current)

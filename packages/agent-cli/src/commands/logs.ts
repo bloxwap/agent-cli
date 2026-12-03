@@ -1,16 +1,39 @@
 import { z } from 'zod';
-import { readdir, readFile } from 'node:fs/promises';
+import { open, readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { register } from '../core/router.js';
 import { stateDir } from '../core/config.js';
 import { paperDir, resolveMode } from '../core/mode.js';
 import { levels, redact, type Level } from '../core/logger.js';
+
+const LOG_FILE_RE = /^runner.*\.jsonl$/;
+
+interface LogFilter {
+  level?: Level;
+  since?: string;
+  requestId?: string;
+}
+
+function matchesLog(line: Record<string, unknown>, options: LogFilter) {
+  return (
+    (!options.level || levels[line.level as Level] >= levels[options.level]) &&
+    (!options.since || String(line.time) >= options.since) &&
+    (!options.requestId || line.requestId === options.requestId)
+  );
+}
+
+function compareTime(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+): number {
+  const ta = String(a.time);
+  const tb = String(b.time);
+  return ta < tb ? -1 : ta > tb ? 1 : 0;
+}
+
 export async function readLogs(
-  options: {
+  options: LogFilter & {
     directory?: string;
-    level?: Level;
-    since?: string;
-    requestId?: string;
   } = {},
 ) {
   const directory = options.directory ?? join(stateDir(), 'logs');
@@ -21,30 +44,46 @@ export async function readLogs(
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
   }
-  const lines = (
-    await Promise.all(
-      files
-        .filter((f) => /^runner.*\.jsonl$/.test(f))
-        .map((f) => readFile(join(directory, f), 'utf8')),
-    )
-  ).flatMap((content) =>
-    content
-      .split('\n')
-      .slice(0, -1)
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as Record<string, unknown>),
+  const contents = await Promise.all(
+    files
+      .filter((f) => LOG_FILE_RE.test(f))
+      .map((f) => readFile(join(directory, f), 'utf8')),
   );
-  return lines
-    .filter(
-      (line) =>
-        (!options.level ||
-          levels[line.level as Level] >= levels[options.level]) &&
-        (!options.since || String(line.time) >= options.since) &&
-        (!options.requestId || line.requestId === options.requestId),
-    )
-    .sort((a, b) => String(a.time).localeCompare(String(b.time)))
-    .map(redact);
+  const matched: Record<string, unknown>[] = [];
+  for (const content of contents) {
+    const rawLines = content.split('\n');
+    for (let i = 0; i < rawLines.length - 1; i++) {
+      const raw = rawLines[i];
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (matchesLog(parsed, options)) matched.push(parsed);
+    }
+  }
+  matched.sort(compareTime);
+  return matched.map(redact);
 }
+
+async function readAppendedLines(
+  filePath: string,
+  state: { offset: number; carry: string },
+): Promise<string[]> {
+  const handle = await open(filePath, 'r');
+  try {
+    const info = await handle.stat();
+    if (info.size <= state.offset) return [];
+    const length = info.size - state.offset;
+    const buffer = Buffer.allocUnsafe(length);
+    const { bytesRead } = await handle.read(buffer, 0, length, state.offset);
+    state.offset += bytesRead;
+    const text = state.carry + buffer.subarray(0, bytesRead).toString('utf8');
+    const parts = text.split('\n');
+    state.carry = parts.pop() ?? '';
+    return parts;
+  } finally {
+    await handle.close();
+  }
+}
+
 register('logs', {
   description: 'Read/follow redacted JSON-line runner logs',
   schema: z.object({
@@ -59,26 +98,81 @@ register('logs', {
     const directory = paper
       ? join(paperDir(), 'logs')
       : join(stateDir(), 'logs');
+    const filter: LogFilter = {
+      level: input.level as Level | undefined,
+      since: input.since as string | undefined,
+      requestId: input.requestId as string | undefined,
+    };
     let cursor = 0;
-    const seen = new Set<string>();
+    if (!input.follow) {
+      const logs = await readLogs({ ...filter, directory });
+      for (const log of logs) {
+        process.stdout.write(JSON.stringify(log) + '\n');
+        cursor++;
+      }
+      return { lines: cursor };
+    }
     const abort = new AbortController();
     const stop = () => abort.abort();
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
+    // Track per-inode byte offsets so --follow reads only newly appended lines
+    // with bounded memory and survives log rotation cleanly.
+    const cursors = new Map<number, { offset: number; carry: string }>();
     try {
-      do {
-        const logs = await readLogs({ ...input, directory });
-        for (const log of logs) {
-          const key = JSON.stringify(log);
-          if (!seen.has(key)) {
-            seen.add(key);
-            process.stdout.write(key + '\n');
-            cursor++;
+      while (!abort.signal.aborted) {
+        let files: string[] = [];
+        try {
+          files = (await readdir(directory)).filter((f) => LOG_FILE_RE.test(f));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+        const batch: Record<string, unknown>[] = [];
+        const activeInodes = new Set<number>();
+        for (const name of files) {
+          const filePath = join(directory, name);
+          let info;
+          try {
+            info = await stat(filePath);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+            throw error;
+          }
+          activeInodes.add(info.ino);
+          let entry = cursors.get(info.ino);
+          if (!entry) {
+            entry = { offset: 0, carry: '' };
+            cursors.set(info.ino, entry);
+          } else if (info.size < entry.offset) {
+            entry.offset = 0;
+            entry.carry = '';
+          }
+          if (info.size > entry.offset) {
+            for (const raw of await readAppendedLines(filePath, entry)) {
+              if (!raw) continue;
+              const parsed = JSON.parse(raw) as Record<string, unknown>;
+              if (matchesLog(parsed, filter)) batch.push(parsed);
+            }
           }
         }
-        if (input.follow && !abort.signal.aborted)
-          await new Promise((resolve) => setTimeout(resolve, 250));
-      } while (input.follow && !abort.signal.aborted);
+        for (const ino of cursors.keys())
+          if (!activeInodes.has(ino)) cursors.delete(ino);
+        if (batch.length > 1) batch.sort(compareTime);
+        for (const entry of batch) {
+          process.stdout.write(JSON.stringify(redact(entry)) + '\n');
+          cursor++;
+        }
+        if (!abort.signal.aborted)
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(done, 250);
+            function done() {
+              clearTimeout(timer);
+              abort.signal.removeEventListener('abort', done);
+              resolve();
+            }
+            abort.signal.addEventListener('abort', done, { once: true });
+          });
+      }
     } finally {
       process.off('SIGINT', stop);
       process.off('SIGTERM', stop);

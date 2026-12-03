@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { mkdirSync, rmSync } from 'node:fs';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 const targets = {
   'bun-linux-x64-baseline': 'linux-x64',
@@ -14,10 +17,9 @@ for (const target of selected)
   assert.ok(target in targets, `Unsupported binary target: ${target}`);
 rmSync('binaries', { recursive: true, force: true });
 mkdirSync('binaries', { recursive: true });
-for (const target of selected)
-  execFileSync(
-    'bun',
-    [
+await Promise.all(
+  selected.map(async (target) => {
+    const { stdout, stderr } = await execFileAsync('bun', [
       'build',
       'src/cli.ts',
       '--compile',
@@ -27,6 +29,8 @@ for (const target of selected)
       `--target=${target}`,
       '--outfile',
       `binaries/agent-cli-${targets[target]}`,
-    ],
-    { stdio: 'inherit' },
-  );
+    ]);
+    if (stdout) process.stdout.write(stdout);
+    if (stderr) process.stderr.write(stderr);
+  }),
+);

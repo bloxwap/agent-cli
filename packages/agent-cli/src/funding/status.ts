@@ -6,7 +6,7 @@ import {
   type Deposit,
   type DepositState,
 } from './store.js';
-import { RelayClient, parseQuote, type RelayStatus } from './relay.js';
+import { RelayClient, type RelayStatus } from './relay.js';
 import { parseUsdc } from './amounts.js';
 import { AgentCliError } from '../errors/index.js';
 import { hlInfo } from '../core/http.js';
@@ -41,34 +41,31 @@ export interface LedgerUpdate {
   delta?: { type?: string; usdc?: string };
 }
 function expectedUnits(deposit: Deposit) {
-  const quote = parseQuote(deposit.quote);
-  return quote.receivedDecimals <= 8
-    ? BigInt(quote.expectedReceived) * 10n ** BigInt(8 - quote.receivedDecimals)
-    : BigInt(quote.expectedReceived) /
-        10n ** BigInt(quote.receivedDecimals - 8);
+  const out = deposit.quote.details.currencyOut;
+  const receivedDecimals = out.currency.decimals;
+  return receivedDecimals <= 8
+    ? BigInt(out.amount) * 10n ** BigInt(8 - receivedDecimals)
+    : BigInt(out.amount) / 10n ** BigInt(receivedDecimals - 8);
 }
 export function matchLedgerDeposit(
   deposit: Deposit,
   updates: LedgerUpdate[],
   used: Set<string>,
 ) {
+  if (!deposit.destinationTxHashes?.length) return null;
   const expected = expectedUnits(deposit);
   if (expected <= 0n) return null;
+  const destinationHashes = new Set(
+    deposit.destinationTxHashes.map((tx) => tx.toLowerCase()),
+  );
+  const ownLedgerHash = deposit.ledgerHash?.toLowerCase();
   for (const update of updates) {
     if (update.delta?.type !== 'deposit' || update.time < deposit.createdAt)
       continue;
     const hash = update.hash ?? `${update.time}:${update.delta.usdc ?? ''}`;
-    if (
-      used.has(hash.toLowerCase()) &&
-      deposit.ledgerHash?.toLowerCase() !== hash.toLowerCase()
-    )
-      continue;
-    if (
-      !deposit.destinationTxHashes?.some(
-        (tx) => tx.toLowerCase() === hash.toLowerCase(),
-      )
-    )
-      continue;
+    const lowerHash = hash.toLowerCase();
+    if (used.has(lowerHash) && ownLedgerHash !== lowerHash) continue;
+    if (!destinationHashes.has(lowerHash)) continue;
     let credit = 0n;
     try {
       credit = parseUsdc(update.delta.usdc ?? '0', 8);
@@ -76,7 +73,7 @@ export function matchLedgerDeposit(
       continue;
     }
     if (credit >= expected) {
-      used.add(hash.toLowerCase());
+      used.add(lowerHash);
       return { hash, usdc: update.delta.usdc ?? '0' };
     }
   }
@@ -119,12 +116,13 @@ export function advanceDeposit(
 async function defaultLedger(
   network: Deposit['network'],
   recipient: string,
+  startTime = 0,
 ): Promise<LedgerUpdate[]> {
   try {
     return await hlInfo<LedgerUpdate[]>(
       network,
       'userNonFundingLedgerUpdates',
-      { user: recipient, startTime: 0 },
+      { user: recipient, startTime },
     );
   } catch {
     return [];
@@ -143,14 +141,22 @@ export async function pollDeposits(
   } = {},
 ) {
   const path = options.path;
+  const recipientLower = recipient.toLowerCase();
   const snapshot = (await readDeposits(path)).filter(
     (deposit) =>
       deposit.network === network &&
-      deposit.recipient.toLowerCase() === recipient.toLowerCase(),
+      deposit.recipient.toLowerCase() === recipientLower,
   );
-  const updates = await (
-    options.ledger ?? (() => defaultLedger(network, recipient))
-  )();
+  const active = snapshot.filter((deposit) => !isTerminalDeposit(deposit.state));
+  if (!active.length) {
+    if (snapshot.some((deposit) => deposit.pendingEvents?.length))
+      await updateDeposits(path, () => {});
+    return snapshot;
+  }
+  const minCreatedAt = active.reduce(
+    (min, deposit) => (deposit.createdAt < min ? deposit.createdAt : min),
+    active[0].createdAt,
+  );
   const relay =
     options.relay ??
     new RelayClient(
@@ -158,28 +164,32 @@ export async function pollDeposits(
         ? 'https://api.testnets.relay.link'
         : 'https://api.relay.link',
     );
-  const statuses = new Map<string, RelayStatus>();
-  for (const deposit of snapshot) {
-    if (isTerminalDeposit(deposit.state)) continue;
-    try {
-      statuses.set(deposit.id, await relay.status(deposit.id));
-    } catch {
-      statuses.set(deposit.id, { status: 'unknown' });
-    }
-  }
+  const [updates, statusEntries] = await Promise.all([
+    (options.ledger ?? (() => defaultLedger(network, recipient, minCreatedAt)))(),
+    Promise.all(
+      active.map(async (deposit): Promise<[string, RelayStatus]> => {
+        try {
+          return [deposit.id, await relay.status(deposit.id)];
+        } catch {
+          return [deposit.id, { status: 'unknown' }];
+        }
+      }),
+    ),
+  ]);
+  const statuses = new Map<string, RelayStatus>(statusEntries);
   const changed: Deposit[] = [];
   const fresh = await updateDeposits(path, (deposits) => {
     // Attribution and uniqueness are decided from current state under one lock.
     const account = deposits.filter(
       (d) =>
-        d.network === network &&
-        d.recipient.toLowerCase() === recipient.toLowerCase(),
+        d.network === network && d.recipient.toLowerCase() === recipientLower,
     );
     const used = new Set(
       account.flatMap((d) =>
         d.ledgerHash ? [d.ledgerHash.toLowerCase()] : [],
       ),
     );
+    const txOwners = new Map<string, number>();
     for (const deposit of account) {
       const status = statuses.get(deposit.id);
       if (
@@ -193,6 +203,16 @@ export async function pollDeposits(
             ...status.txHashes,
           ]),
         ];
+      if (deposit.destinationTxHashes?.length) {
+        const seenForDeposit = new Set<string>();
+        for (const tx of deposit.destinationTxHashes) {
+          const lower = tx.toLowerCase();
+          if (!seenForDeposit.has(lower)) {
+            seenForDeposit.add(lower);
+            txOwners.set(lower, (txOwners.get(lower) ?? 0) + 1);
+          }
+        }
+      }
     }
     for (const deposit of account) {
       const status = statuses.get(deposit.id);
@@ -203,15 +223,10 @@ export async function pollDeposits(
       )
         continue;
       // One destination transaction cannot be attributed to competing intents.
-      const ambiguous = deposit.destinationTxHashes?.some((hash) =>
-        account.some(
-          (other) =>
-            other.id !== deposit.id &&
-            other.destinationTxHashes?.some(
-              (tx) => tx.toLowerCase() === hash.toLowerCase(),
-            ),
-        ),
-      );
+      const ambiguous =
+        deposit.destinationTxHashes?.some(
+          (hash) => (txOwners.get(hash.toLowerCase()) ?? 0) > 1,
+        ) ?? false;
       const credit = ambiguous
         ? null
         : matchLedgerDeposit(deposit, updates, used);
@@ -233,7 +248,7 @@ export async function pollDeposits(
   return fresh.filter(
     (deposit) =>
       deposit.network === network &&
-      deposit.recipient.toLowerCase() === recipient.toLowerCase(),
+      deposit.recipient.toLowerCase() === recipientLower,
   );
 }
 export async function assertDepositsSettled(
@@ -242,11 +257,21 @@ export async function assertDepositsSettled(
   path?: string,
   now = Date.now(),
 ) {
+  const recipientLower = recipient.toLowerCase();
+  const snapshot = await readDeposits(path);
+  const hasRelevant = snapshot.some(
+    (deposit) =>
+      deposit.network === network &&
+      deposit.recipient.toLowerCase() === recipientLower &&
+      (!isTerminalDeposit(deposit.state) ||
+        Boolean(deposit.pendingEvents?.length)),
+  );
+  if (!hasRelevant) return;
   const deposits = await updateDeposits(path, (list) => {
     for (const deposit of list) {
       if (
         deposit.network !== network ||
-        deposit.recipient.toLowerCase() !== recipient.toLowerCase() ||
+        deposit.recipient.toLowerCase() !== recipientLower ||
         isTerminalDeposit(deposit.state)
       )
         continue;
@@ -259,7 +284,7 @@ export async function assertDepositsSettled(
   const pending = deposits.filter(
     (deposit) =>
       deposit.network === network &&
-      deposit.recipient.toLowerCase() === recipient.toLowerCase() &&
+      deposit.recipient.toLowerCase() === recipientLower &&
       (deposit.state === 'awaiting_funds' || deposit.state === 'pending'),
   );
   if (pending.length)

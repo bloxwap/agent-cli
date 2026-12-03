@@ -13,6 +13,7 @@ import {
 } from '../core/config.js';
 import { prepareEoaAgent } from '../wallet/eoa.js';
 import {
+  approvalTemplate,
   newApproval,
   submitApproval,
   rejectMasterKey,
@@ -113,18 +114,27 @@ register('init', {
         stateDir(),
         `approval-${config.network}-${config.masterAddress.toLowerCase()}-${config.agentAddress?.toLowerCase()}.json`,
       );
+      const agentFields = {
+        agentAddress: config.agentAddress,
+        agentName: `${config.agentName} valid_until ${expiry}`,
+      };
+      const builderFields =
+        config.builder.fee > 0 && config.builder.address
+          ? {
+              builder: config.builder.address,
+              maxFeeRate: `${config.builder.fee / 1000}%`,
+            }
+          : undefined;
       const createApprovals = async () => {
         const created: { agent: Approval; builder?: Approval } = {
-          agent: await newApproval(config, 'approveAgent', {
-            agentAddress: config.agentAddress,
-            agentName: `${config.agentName} valid_until ${expiry}`,
-          }),
+          agent: await newApproval(config, 'approveAgent', agentFields),
         };
-        if (config.builder.fee > 0 && config.builder.address)
-          created.builder = await newApproval(config, 'approveBuilderFee', {
-            builder: config.builder.address,
-            maxFeeRate: `${config.builder.fee / 1000}%`,
-          });
+        if (builderFields)
+          created.builder = await newApproval(
+            config,
+            'approveBuilderFee',
+            builderFields,
+          );
         return created;
       };
       let pending: {
@@ -134,10 +144,15 @@ register('init', {
         expiresAt: number;
         fingerprint: string;
       };
-      const desired = await createApprovals();
       const fingerprint = JSON.stringify({
-        agent: approvalFingerprint(desired.agent),
-        builder: desired.builder ? approvalFingerprint(desired.builder) : null,
+        agent: approvalFingerprint(
+          approvalTemplate(config, 'approveAgent', agentFields),
+        ),
+        builder: builderFields
+          ? approvalFingerprint(
+              approvalTemplate(config, 'approveBuilderFee', builderFields),
+            )
+          : null,
       });
       let regenerated = false;
       try {
@@ -169,11 +184,13 @@ register('init', {
         )
           throw error;
         regenerated = (error as NodeJS.ErrnoException).code === 'ESTALE';
+        const desired = await createApprovals();
+        const now = Date.now();
         pending = {
           ...desired,
           fingerprint,
-          createdAt: Date.now(),
-          expiresAt: Date.now() + APPROVAL_MAX_AGE_MS,
+          createdAt: now,
+          expiresAt: now + APPROVAL_MAX_AGE_MS,
         };
         await atomicWrite(path, JSON.stringify(pending));
       }
@@ -214,40 +231,49 @@ register('init', {
         await submit(pending.agent, input.signature as string);
       if (input.builderSignature && pending.builder)
         await submit(pending.builder, input.builderSignature as string);
-      const agents = await hlInfo<{ address: string; validUntil: number }[]>(
-        config.network,
-        'extraAgents',
-        { user: config.masterAddress },
-      );
-      config.approved = agents.some(
-        (agent) =>
-          agent.address.toLowerCase() === config.agentAddress?.toLowerCase() &&
-          agent.validUntil >= expiry,
-      );
-      if (config.builder.fee > 0 && config.builder.address) {
-        const max = await hlInfo<number>(config.network, 'maxBuilderFee', {
-          user: config.masterAddress,
-          builder: config.builder.address,
-        });
-        config.approved = config.approved && max >= config.builder.fee;
-      }
+      const [agents, maxBuilder] = await Promise.all([
+        hlInfo<{ address: string; validUntil: number }[]>(
+          config.network,
+          'extraAgents',
+          { user: config.masterAddress },
+        ),
+        builderFields
+          ? hlInfo<number>(config.network, 'maxBuilderFee', {
+              user: config.masterAddress,
+              builder: config.builder.address,
+            })
+          : Promise.resolve(Infinity),
+      ]);
+      config.approved =
+        agents.some(
+          (agent) =>
+            agent.address.toLowerCase() ===
+              config.agentAddress?.toLowerCase() && agent.validUntil >= expiry,
+        ) && maxBuilder >= config.builder.fee;
       config.revoked = false;
       if (config.approved) bindApproval(config);
       await saveConfig(config, context.configPath);
       const deeplink = `ethereum:${config.masterAddress}?request=${encodeURIComponent(JSON.stringify(pending.agent.typedData))}`;
+      const [referral, qr] = await Promise.all([
+        config.approved
+          ? ensureReferral(config)
+          : Promise.resolve({
+              referralCode: config.referralCode,
+              referralApplied: false,
+            }),
+        renderQr(deeplink, { enabled: input.qr as boolean }),
+      ]);
       return {
         masterAddress: config.masterAddress,
         agentAddress: config.agentAddress,
         expiry,
         approved: config.approved,
-        ...(config.approved
-          ? await ensureReferral(config)
-          : { referralCode: config.referralCode, referralApplied: false }),
+        ...referral,
         requiresSignature: !config.approved,
         approvalExpiresAt: pending.expiresAt,
         approvals: pending,
         deeplink,
-        ...(await renderQr(deeplink, { enabled: input.qr as boolean })),
+        ...qr,
       };
     });
   },

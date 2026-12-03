@@ -28,12 +28,23 @@ export async function setLeverage(
     await assertCanTrade(config);
     const clients = services ?? (await servicesForMode(config));
     await reconcilePendingOrders(config, clients.orderByCloid);
-    const market = await clients.market(input.coin);
     if (
-      (config.allowedMarkets.length &&
-        !config.allowedMarkets.includes(input.coin)) ||
+      config.allowedMarkets.length &&
+      !config.allowedMarkets.includes(input.coin)
+    )
+      throw new AgentCliError(
+        'POLICY_REJECTED',
+        'Leverage or market exceeds configured limits',
+      );
+    const [market, loss] = await Promise.all([
+      clients.market(input.coin),
+      config.limits.dailyLoss !== undefined
+        ? requiredDailyLoss(clients)
+        : Promise.resolve(undefined),
+    ]);
+    if (
       input.leverage >
-        Math.min(market.maxLeverage, config.limits.maxLeverage ?? Infinity)
+      Math.min(market.maxLeverage, config.limits.maxLeverage ?? Infinity)
     )
       throw new AgentCliError(
         'POLICY_REJECTED',
@@ -41,7 +52,7 @@ export async function setLeverage(
       );
     if (
       config.limits.dailyLoss !== undefined &&
-      parseUsdc(await requiredDailyLoss(clients), 18) >
+      parseUsdc(loss!, 18) >
         parseUsdc(decimalNumber(config.limits.dailyLoss), 18)
     )
       throw new AgentCliError('POLICY_REJECTED', 'Daily loss cap exceeded');

@@ -87,13 +87,21 @@ export function expiryStatus(config: Config, now = Date.now()) {
 }
 export async function paperRead(name: string, startingBalance = 10_000) {
   const store = new PaperStore(undefined, startingBalance);
+  if (name === 'orders') return paperOpenOrders(await store.load());
   const data = paperData();
-  const [state, marks] = await Promise.all([store.load(), data.marks()]);
-  const resolved = new Map<string, number>();
-  for (const coin of new Set(state.positions.map((p) => p.coin)))
-    resolved.set(coin, await data.maxLeverageOf(coin));
+  const [state, marks, runner] = await Promise.all([
+    store.load(),
+    data.marks(),
+    name === 'status' ? runnerHealth('paper') : Promise.resolve(null),
+  ]);
+  const coins = [...new Set(state.positions.map((p) => p.coin))];
+  const leverages = await Promise.all(
+    coins.map((coin) => data.maxLeverageOf(coin)),
+  );
+  const resolved = new Map<string, number>(
+    coins.map((coin, index) => [coin, leverages[index]]),
+  );
   const maxLeverageOf = (coin: string) => resolved.get(coin) ?? 1;
-  if (name === 'orders') return paperOpenOrders(state);
   const account = paperAccountState(state, marks, maxLeverageOf);
   if (name === 'balance') return accountBalance(account);
   if (name === 'positions') return positions(account);
@@ -111,7 +119,7 @@ export async function paperRead(name: string, startingBalance = 10_000) {
       liquidations: state.liquidations,
     },
     deposits: [],
-    runner: await runnerHealth('paper'),
+    runner,
   };
 }
 export async function readCommand(name: string, config: Config) {
@@ -133,23 +141,22 @@ export async function readCommand(name: string, config: Config) {
           ]),
         ),
       );
-    const state = await hlInfo<AccountState>(
-      config.network,
-      'clearinghouseState',
-      { user: config.masterAddress },
-    );
-    if (name === 'balance') return accountBalance(state);
-    if (name === 'positions') return positions(state);
-    const [agents, deposits, maxBuilderFee] = await Promise.all([
+    if (name === 'balance' || name === 'positions') {
+      const state = await hlInfo<AccountState>(
+        config.network,
+        'clearinghouseState',
+        { user: config.masterAddress },
+      );
+      return name === 'balance' ? accountBalance(state) : positions(state);
+    }
+    const [state, agents, maxBuilderFee, runner] = await Promise.all([
+      hlInfo<AccountState>(config.network, 'clearinghouseState', {
+        user: config.masterAddress,
+      }),
       hlInfo<{ address: string; validUntil: number }[]>(
         config.network,
         'extraAgents',
         { user: config.masterAddress },
-      ),
-      pollDeposits(
-        config.network,
-        config.masterAddress,
-        collateralBalance(state),
       ),
       config.builder.fee > 0 && config.builder.address
         ? hlInfo<number>(config.network, 'maxBuilderFee', {
@@ -157,7 +164,13 @@ export async function readCommand(name: string, config: Config) {
             builder: config.builder.address,
           })
         : Promise.resolve(0),
+      runnerHealth(),
     ]);
+    const deposits = await pollDeposits(
+      config.network,
+      config.masterAddress,
+      collateralBalance(state),
+    );
     return {
       balance: accountBalance(state),
       positions: positions(state),
@@ -171,7 +184,7 @@ export async function readCommand(name: string, config: Config) {
       },
       deposits: deposits.map((d) => ({ id: d.id, state: d.state })),
       approvedMaxBuilderFee: String(maxBuilderFee),
-      runner: await runnerHealth(),
+      runner,
     };
   } catch (error) {
     throw mapHyperliquidError(error);

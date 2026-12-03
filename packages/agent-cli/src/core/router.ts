@@ -211,8 +211,24 @@ export async function dispatch(argv: string[], stdin = '') {
         exitCode: 0,
         context,
       };
-    if (name === 'schema')
+    if (name === 'schema') {
+      if (input.all === true && !args.length)
+        return {
+          body: success(
+            {
+              commands: [...commands].map(([cmdName, c]) => ({
+                name: cmdName,
+                description: c.description,
+                schema: schemas(cmdName),
+              })),
+            },
+            mode,
+          ),
+          exitCode: 0,
+          context,
+        };
       return { body: success(schemas(args[0]), mode), exitCode: 0, context };
+    }
     const command = commands.get(name);
     if (!command)
       throw new AgentCliError('CONFIG_INVALID', `Unknown command: ${name}`);

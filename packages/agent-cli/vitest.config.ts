@@ -1,10 +1,34 @@
 import { defineConfig } from 'vitest/config';
+
+const durabilityTests = [
+  'test/invariant-files.test.ts',
+  'test/invariant-lock-regressions.test.ts',
+];
+
 export default defineConfig({
   test: {
-    // Durability regressions use real fsync; bound concurrent disk writers.
-    maxWorkers: 4,
+    maxWorkers: 8,
     testTimeout: 15_000,
-    setupFiles: ['test/setup.ts'],
-    exclude: ['test/*.integration.test.ts', 'node_modules/**'],
+    projects: [
+      {
+        test: {
+          name: 'durability',
+          // Durability regressions use real fsync (2 files -> at most 2 writers).
+          include: durabilityTests,
+          setupFiles: ['test/setup.ts'],
+        },
+      },
+      {
+        test: {
+          name: 'unit',
+          setupFiles: ['test/setup.ts', 'test/setup-nosync.ts'],
+          exclude: [
+            'test/*.integration.test.ts',
+            ...durabilityTests,
+            'node_modules/**',
+          ],
+        },
+      },
+    ],
   },
 });

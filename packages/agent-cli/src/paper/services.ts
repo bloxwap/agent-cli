@@ -1,5 +1,6 @@
 import { hlInfo } from '../core/http.js';
-import { createClients, type ExchangeAdapter } from '../core/hlclient.js';
+import type { ExchangeAdapter } from '../core/hlclient.js';
+import { metaCache } from '../core/meta.js';
 import type { Config } from '../core/config.js';
 import type { TradingServices } from '../core/trading.js';
 import type { AccountState, OpenOrder } from '../commands/read.js';
@@ -44,28 +45,42 @@ let ctxCache: {
   marks: Record<string, string>;
   funding: Record<string, string>;
 } | null = null;
+let ctxInflight: Promise<{
+  at: number;
+  marks: Record<string, string>;
+  funding: Record<string, string>;
+}> | null = null;
 async function assetCtxs() {
   if (ctxCache && Date.now() - ctxCache.at < 5_000) return ctxCache;
-  const [meta, assetCtxs] = await hlInfo<
-    [{ universe: { name: string }[] }, AssetCtx[]]
-  >(paperDataNetwork, 'metaAndAssetCtxs');
-  if (
-    !Array.isArray(meta?.universe) ||
-    meta.universe.length !== assetCtxs.length
-  )
-    throw new AgentCliError(
-      'UPSTREAM_ERROR',
-      'Market context metadata mismatch',
-    );
-  const marks: Record<string, string> = {},
-    funding: Record<string, string> = {};
-  meta.universe.forEach(({ name }, index) => {
-    const ctx = assetCtxs[index];
-    if (ctx?.markPx) marks[name] = ctx.markPx;
-    if (ctx?.funding) funding[name] = ctx.funding;
-  });
-  ctxCache = { at: Date.now(), marks, funding };
-  return ctxCache;
+  if (ctxInflight) return ctxInflight;
+  const pending = (async () => {
+    const [meta, assetCtxs] = await hlInfo<
+      [{ universe: { name: string }[] }, AssetCtx[]]
+    >(paperDataNetwork, 'metaAndAssetCtxs');
+    if (
+      !Array.isArray(meta?.universe) ||
+      meta.universe.length !== assetCtxs.length
+    )
+      throw new AgentCliError(
+        'UPSTREAM_ERROR',
+        'Market context metadata mismatch',
+      );
+    const marks: Record<string, string> = {},
+      funding: Record<string, string> = {};
+    meta.universe.forEach(({ name }, index) => {
+      const ctx = assetCtxs[index];
+      if (ctx?.markPx) marks[name] = ctx.markPx;
+      if (ctx?.funding) funding[name] = ctx.funding;
+    });
+    ctxCache = { at: Date.now(), marks, funding };
+    return ctxCache;
+  })();
+  ctxInflight = pending;
+  try {
+    return await pending;
+  } finally {
+    if (ctxInflight === pending) ctxInflight = null;
+  }
 }
 export function paperData(): PaperData {
   return {
@@ -88,18 +103,10 @@ export function paperData(): PaperData {
     marks: async () => (await assetCtxs()).marks,
     fundingRates: async () => (await assetCtxs()).funding,
     mids: async () => hlInfo(paperDataNetwork, 'allMids'),
-    coinOfAsset: async (asset) => {
-      const { universe } = await hlInfo<{ universe: { name: string }[] }>(
-        paperDataNetwork,
-        'meta',
-      );
-      const coin = universe[asset]?.name;
-      if (!coin)
-        throw new AgentCliError('UNKNOWN_MARKET', `Unknown asset ${asset}`);
-      return coin;
-    },
+    coinOfAsset: async (asset) =>
+      (await metaCache(paperDataNetwork).lookupByAsset(asset)).name,
     maxLeverageOf: async (coin) =>
-      (await createClients(paperDataNetwork).meta.lookup(coin)).maxLeverage,
+      (await metaCache(paperDataNetwork).lookup(coin)).maxLeverage,
   };
 }
 export function paperAccountState(
@@ -139,16 +146,15 @@ export function paperAccountState(
         : 0n),
     0n,
   );
+  const equity = accountEquity(state, marks);
   return {
     marginSummary: {
-      accountValue: formatUsdc(accountEquity(state, marks), 18),
+      accountValue: formatUsdc(equity, 18),
       totalMarginUsed: formatUsdc(marginUsed, 18),
       totalNtlPos: formatUsdc(notional, 18),
     },
     withdrawable: formatUsdc(
-      accountEquity(state, marks) > marginUsed
-        ? accountEquity(state, marks) - marginUsed
-        : 0n,
+      equity > marginUsed ? equity - marginUsed : 0n,
       18,
     ),
     assetPositions: positions,
@@ -182,12 +188,16 @@ export function paperTradingServices(
 ): TradingServices {
   return {
     exchange: paperExchange(config, store, data),
-    market: (coin) => createClients(paperDataNetwork).meta.lookup(coin),
+    market: (coin) => metaCache(paperDataNetwork).lookup(coin),
     state: async () => {
       const [state, marks] = await Promise.all([store.load(), data.marks()]);
-      const resolved = new Map<string, number>();
-      for (const coin of new Set(state.positions.map((p) => p.coin)))
-        resolved.set(coin, await data.maxLeverageOf(coin));
+      const coins = [...new Set(state.positions.map((p) => p.coin))];
+      const leverages = await Promise.all(
+        coins.map((coin) => data.maxLeverageOf(coin)),
+      );
+      const resolved = new Map<string, number>(
+        coins.map((coin, index) => [coin, leverages[index]]),
+      );
       return paperAccountState(state, marks, (coin) => resolved.get(coin) ?? 1);
     },
     orders: async () => paperOpenOrders(await store.load()),
@@ -404,18 +414,31 @@ export function paperExchange(
       return envelope(statuses);
     },
     cancel: async ({ cancels }: { cancels: { a: number; o: number }[] }) => {
-      const statuses = [];
-      for (const { a, o } of cancels) {
-        const coin = await data.coinOfAsset(a);
-        const removed = await store.update((state) =>
-          state.orders.find((order) => order.oid === o && order.coin === coin)
+      if (!cancels.length) return envelope([]);
+      const uniqueAssets = [...new Set(cancels.map((c) => c.a))];
+      const assetCoins = new Map<number, string>(
+        await Promise.all(
+          uniqueAssets.map(
+            async (asset): Promise<[number, string]> => [
+              asset,
+              await data.coinOfAsset(asset),
+            ],
+          ),
+        ),
+      );
+      const statuses = await store.update((state) =>
+        cancels.map(({ a, o }) => {
+          const coin = assetCoins.get(a)!;
+          const removed = state.orders.find(
+            (order) => order.oid === o && order.coin === coin,
+          )
             ? cancelOrder(state, o)
-            : null,
-        );
-        statuses.push(
-          removed ? { success: true } : { error: `Order ${o} not found` },
-        );
-      }
+            : null;
+          return removed
+            ? { success: true }
+            : { error: `Order ${o} not found` };
+        }),
+      );
       return envelope(statuses);
     },
     cancelByCloid: async ({
@@ -423,22 +446,31 @@ export function paperExchange(
     }: {
       cloids: { a: number; c: string }[];
     }) => {
-      const statuses = [];
-      for (const { a, c } of cloids) {
-        const coin = await data.coinOfAsset(a);
-        const removed = await store.update((state) => {
+      if (!cloids.length) return envelope([]);
+      const uniqueAssets = [...new Set(cloids.map((c) => c.a))];
+      const assetCoins = new Map<number, string>(
+        await Promise.all(
+          uniqueAssets.map(
+            async (asset): Promise<[number, string]> => [
+              asset,
+              await data.coinOfAsset(asset),
+            ],
+          ),
+        ),
+      );
+      const statuses = await store.update((state) =>
+        cloids.map(({ a, c }) => {
+          const coin = assetCoins.get(a)!;
+          const lower = c.toLowerCase();
           const order = state.orders.find(
-            (o) =>
-              o.coin === coin && o.cloid?.toLowerCase() === c.toLowerCase(),
+            (o) => o.coin === coin && o.cloid?.toLowerCase() === lower,
           );
-          return order ? cancelOrder(state, order.oid) : null;
-        });
-        statuses.push(
-          removed
+          const removed = order ? cancelOrder(state, order.oid) : null;
+          return removed
             ? { success: true }
-            : { error: `Order with cloid ${c} not found` },
-        );
-      }
+            : { error: `Order with cloid ${c} not found` };
+        }),
+      );
       return envelope(statuses);
     },
     batchModify: async ({

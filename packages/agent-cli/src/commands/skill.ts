@@ -4,12 +4,12 @@ import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { register } from '../core/router.js';
 import { atomicWrite } from '../core/config.js';
-import { cliVersion, skillContent } from '../core/skill-content.js';
 import { AgentCliError } from '../errors/index.js';
 export async function installSkill(
   target: 'claude' | 'codex',
   options: { home?: string; codexHome?: string; force?: boolean } = {},
 ) {
+  const { cliVersion, skillContent } = await import('../core/skill-content.js');
   const home = options.home ?? homedir();
   const root =
     target === 'codex'

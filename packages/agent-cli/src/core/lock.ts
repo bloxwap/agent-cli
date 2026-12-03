@@ -40,30 +40,44 @@ export function pidLiveness(pid: number): 'alive' | 'dead' | 'unknown' {
   }
 }
 
-const clockTicks = (() => {
-  if (process.platform !== 'linux') return null;
+let cachedClockTicks: number | null | undefined;
+function getClockTicks(): number | null {
+  if (cachedClockTicks !== undefined) return cachedClockTicks;
+  if (process.platform !== 'linux') return (cachedClockTicks = null);
   try {
     const value = Number(
       execFileSync('getconf', ['CLK_TCK'], { encoding: 'utf8', timeout: 1000 }),
     );
-    return Number.isSafeInteger(value) && value > 0 ? value : null;
+    return (cachedClockTicks =
+      Number.isSafeInteger(value) && value > 0 ? value : null);
   } catch {
-    return null;
+    return (cachedClockTicks = null);
   }
-})();
+}
+let cachedBootTime: number | null | undefined;
+function getBootTime(): number | null {
+  if (cachedBootTime !== undefined) return cachedBootTime;
+  try {
+    const btime = Number(
+      readFileSync('/proc/stat', 'utf8').match(/^btime (\d+)/m)?.[1],
+    );
+    return (cachedBootTime = Number.isFinite(btime) ? btime : null);
+  } catch {
+    return (cachedBootTime = null);
+  }
+}
 // Linux start time, used to detect a PID that was recycled after the lock was written.
 export function processStartMs(pid: number): number | null {
   try {
-    if (!clockTicks) return null;
+    const ticks = getClockTicks();
+    if (!ticks) return null;
+    const btime = getBootTime();
+    if (btime === null) return null;
     const statText = readFileSync(`/proc/${pid}/stat`, 'utf8');
     const rest = statText.slice(statText.lastIndexOf(')') + 2).split(' ');
     const startTicks = Number(rest[19]);
     if (!Number.isFinite(startTicks)) return null;
-    const btime = Number(
-      readFileSync('/proc/stat', 'utf8').match(/^btime (\d+)/m)?.[1],
-    );
-    if (!Number.isFinite(btime)) return null;
-    return (btime + startTicks / clockTicks) * 1000;
+    return (btime + startTicks / ticks) * 1000;
   } catch {
     return null;
   }
@@ -126,56 +140,64 @@ interface Claim extends LockRecord {
 // a dead contender can never remove a newer contender's file (names never reuse).
 // Unknown/corrupt holders fail closed; elapsed time is not proof of death.
 async function claims(directory: string): Promise<Claim[]> {
-  const result: Claim[] = [];
-  for (const name of await readdir(directory)) {
-    if (!name.endsWith('.json')) continue;
-    const path = join(directory, name);
-    let claim: Claim;
-    try {
-      claim = JSON.parse(await readFile(path, 'utf8'));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-      throw new AgentCliError(
-        'INTERNAL',
-        'Unreadable lock contender',
-        { path },
-        false,
-      );
-    }
-    if (
-      !claim ||
-      !Number.isSafeInteger(claim.pid) ||
-      claim.pid <= 0 ||
-      !Number.isFinite(claim.createdAt) ||
-      `${claim.token}.json` !== name ||
-      (claim.ticket !== null &&
-        (!Number.isSafeInteger(claim.ticket) || claim.ticket < 1))
-    )
-      throw new AgentCliError(
-        'INTERNAL',
-        'Invalid lock contender',
-        { path },
-        false,
-      );
-    const state = holderState(claim);
-    if (state === 'dead' || state === 'reused') {
-      await unlink(path).catch((error) => {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      });
-    } else result.push(claim);
-  }
-  return result;
+  const names = (await readdir(directory)).filter((name) =>
+    name.endsWith('.json'),
+  );
+  if (!names.length) return [];
+  const loaded = await Promise.all(
+    names.map(async (name): Promise<Claim | null> => {
+      const path = join(directory, name);
+      let claim: Claim;
+      try {
+        claim = JSON.parse(await readFile(path, 'utf8'));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw new AgentCliError(
+          'INTERNAL',
+          'Unreadable lock contender',
+          { path },
+          false,
+        );
+      }
+      if (
+        !claim ||
+        !Number.isSafeInteger(claim.pid) ||
+        claim.pid <= 0 ||
+        !Number.isFinite(claim.createdAt) ||
+        `${claim.token}.json` !== name ||
+        (claim.ticket !== null &&
+          (!Number.isSafeInteger(claim.ticket) || claim.ticket < 1))
+      )
+        throw new AgentCliError(
+          'INTERNAL',
+          'Invalid lock contender',
+          { path },
+          false,
+        );
+      const state = holderState(claim);
+      if (state === 'dead' || state === 'reused') {
+        await unlink(path).catch((error) => {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        });
+        return null;
+      }
+      return claim;
+    }),
+  );
+  return loaded.filter((item): item is Claim => item !== null);
 }
 async function publishClaim(path: string, claim: Claim) {
   const temporary = `${path}.${randomUUID()}.tmp`;
+  let renamed = false;
   try {
     await writeFile(temporary, JSON.stringify(claim), {
       mode: 0o600,
       flag: 'wx',
     });
     await rename(temporary, path);
+    renamed = true;
   } finally {
-    await unlink(temporary).catch(() => {});
+    if (!renamed) await unlink(temporary).catch(() => {});
   }
 }
 const pause = () => new Promise<void>((resolve) => setTimeout(resolve, 10));

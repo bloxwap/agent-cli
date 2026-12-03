@@ -95,82 +95,91 @@ export class PaperStore {
     }
     if (changed) await atomicWrite(this.statePath, JSON.stringify(state));
   }
+  private async updateLoaded<T>(
+    state: PaperState,
+    mutate: (state: PaperState) => T | Promise<T>,
+  ): Promise<T> {
+    const before = state.nextTid;
+    const orders = structuredClone(state.orders);
+    const positions = JSON.stringify(state.positions);
+    const funding = state.fundingPaid;
+    const result = await mutate(state);
+    const scope = `paper:${state.sessionId}`;
+    const newTrades = state.trades.filter((t) => t.tid >= before);
+    const filledOids = new Set<number>();
+    for (const trade of newTrades) {
+      if (trade.oid !== undefined) filledOids.add(trade.oid);
+      const eventId = `${scope}:fill:${trade.tid}`;
+      state.outbox.push({
+        type: 'fill',
+        eventId,
+        trade,
+        data: { ...trade, paper: true, scope, eventId },
+      });
+    }
+    const oldOids = new Set(orders.map((old) => old.oid));
+    const nextByOid = new Map(state.orders.map((o) => [o.oid, o]));
+    for (const order of state.orders) {
+      if (oldOids.has(order.oid)) continue;
+      const eventId = `${scope}:order:${randomUUID()}`;
+      state.outbox.push({
+        type: 'order_update',
+        eventId,
+        data: { oid: order.oid, status: 'open', scope, eventId, paper: true },
+      });
+    }
+    for (const old of orders) {
+      const next = nextByOid.get(old.oid);
+      if (next && JSON.stringify(next) === JSON.stringify(old)) continue;
+      const filled = filledOids.has(old.oid);
+      const eventId = `${scope}:order:${randomUUID()}`;
+      state.outbox.push({
+        type: 'order_update',
+        eventId,
+        data: {
+          oid: old.oid,
+          status: next ? 'modified' : filled ? 'filled' : 'canceled',
+          scope,
+          eventId,
+          paper: true,
+        },
+      });
+    }
+    if (
+      positions !== JSON.stringify(state.positions) ||
+      funding !== state.fundingPaid
+    ) {
+      const eventId = `${scope}:position:${randomUUID()}`;
+      state.outbox.push({
+        type: 'position_change',
+        eventId,
+        data: {
+          scope,
+          eventId,
+          paper: true,
+          type: funding !== state.fundingPaid ? 'funding' : 'position',
+          positions: state.positions,
+          fundingPaid: state.fundingPaid,
+        },
+      });
+    }
+    if (state.trades.length > MAX_STATE_TRADES)
+      state.trades = state.trades.slice(-MAX_STATE_TRADES);
+    paperStateSchema.parse(state);
+    // State and its publication obligations commit together.
+    await atomicWrite(this.statePath, JSON.stringify(state));
+    try {
+      await this.drain(state);
+    } catch {
+      /* already accepted; durable outbox retries on next access */
+    }
+    return result;
+  }
   async update<T>(mutate: (state: PaperState) => T | Promise<T>): Promise<T> {
     return withFileLock(this.statePath + '.lock', async () => {
       const state = await this.read();
       await this.drain(state); // fail before another mutation if publication is blocked
-      const before = state.nextTid;
-      const orders = structuredClone(state.orders);
-      const positions = JSON.stringify(state.positions);
-      const funding = state.fundingPaid;
-      const result = await mutate(state);
-      const scope = `paper:${state.sessionId}`;
-      for (const trade of state.trades.filter((t) => t.tid >= before)) {
-        const eventId = `${scope}:fill:${trade.tid}`;
-        state.outbox.push({
-          type: 'fill',
-          eventId,
-          trade,
-          data: { ...trade, paper: true, scope, eventId },
-        });
-      }
-      for (const order of state.orders.filter(
-        (o) => !orders.some((old) => old.oid === o.oid),
-      )) {
-        const eventId = `${scope}:order:${randomUUID()}`;
-        state.outbox.push({
-          type: 'order_update',
-          eventId,
-          data: { oid: order.oid, status: 'open', scope, eventId, paper: true },
-        });
-      }
-      for (const old of orders) {
-        const next = state.orders.find((o) => o.oid === old.oid);
-        if (JSON.stringify(next) === JSON.stringify(old)) continue;
-        const filled = state.trades.some(
-          (t) => t.tid >= before && t.oid === old.oid,
-        );
-        const eventId = `${scope}:order:${randomUUID()}`;
-        state.outbox.push({
-          type: 'order_update',
-          eventId,
-          data: {
-            oid: old.oid,
-            status: next ? 'modified' : filled ? 'filled' : 'canceled',
-            scope,
-            eventId,
-            paper: true,
-          },
-        });
-      }
-      if (
-        positions !== JSON.stringify(state.positions) ||
-        funding !== state.fundingPaid
-      ) {
-        const eventId = `${scope}:position:${randomUUID()}`;
-        state.outbox.push({
-          type: 'position_change',
-          eventId,
-          data: {
-            scope,
-            eventId,
-            paper: true,
-            type: funding !== state.fundingPaid ? 'funding' : 'position',
-            positions: state.positions,
-            fundingPaid: state.fundingPaid,
-          },
-        });
-      }
-      state.trades = state.trades.slice(-MAX_STATE_TRADES);
-      paperStateSchema.parse(state);
-      // State and its publication obligations commit together.
-      await atomicWrite(this.statePath, JSON.stringify(state));
-      try {
-        await this.drain(state);
-      } catch {
-        /* already accepted; durable outbox retries on next access */
-      }
-      return result;
+      return this.updateLoaded(state, mutate);
     });
   }
   async readTrades(): Promise<PaperTrade[]> {
@@ -229,7 +238,7 @@ export class PaperStore {
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
         }
       }
-      return this.update(async (latest) => {
+      return this.updateLoaded(state, async (latest) => {
         const result = await mutate(latest);
         if (cloid) latest.orderResults.push({ cloid, requestHash, result });
         return result;

@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { createReadStream, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+
+async function sha256File(filePath) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(filePath)) hash.update(chunk);
+  return hash.digest('hex');
+}
 
 const directory = resolve(process.argv[2] ?? 'release');
 const files = readdirSync(directory, { withFileTypes: true })
@@ -23,15 +29,8 @@ assert.equal(
   1,
   'Expected exactly one npm tarball',
 );
-writeFileSync(
-  join(directory, 'SHA256SUMS'),
-  files
-    .map(
-      (file) =>
-        `${createHash('sha256')
-          .update(readFileSync(join(directory, file)))
-          .digest('hex')}  ${file}\n`,
-    )
-    .join(''),
+const lines = await Promise.all(
+  files.map(async (file) => `${await sha256File(join(directory, file))}  ${file}\n`),
 );
+writeFileSync(join(directory, 'SHA256SUMS'), lines.join(''));
 console.log(`Prepared SHA256SUMS for ${files.length} release artifacts`);

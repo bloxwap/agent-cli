@@ -145,7 +145,8 @@ export async function bindOrderIdentity(
         join(dir, `order-${cloid}.json`),
         JSON.stringify(record),
       );
-    await atomicWrite(intentPath, JSON.stringify({ cloid }));
+    if (binding?.cloid !== cloid)
+      await atomicWrite(intentPath, JSON.stringify({ cloid }));
     input.cloid = cloid;
     input.intentId = record.intentId;
     return record;

@@ -1,14 +1,28 @@
 import { withFileLock } from '../core/lock.js';
-import { recoverTypedDataAddress } from 'viem';
 import { z } from 'zod';
 import { readFile } from 'node:fs/promises';
 import { nextNonce } from '../core/nonce.js';
 import { atomicWrite, type Config } from '../core/config.js';
 import { assertSafeInput } from './safety.js';
-import { ApproveAgentTypes } from '@bloxwap/hyperliquid/api/exchange/approveAgent';
-import { ApproveBuilderFeeTypes } from '@bloxwap/hyperliquid/api/exchange/approveBuilderFee';
 import { AgentCliError } from '../errors/index.js';
 import { jsonRequest, hlEndpoint } from '../core/http.js';
+
+const ApproveAgentTypes = {
+  'HyperliquidTransaction:ApproveAgent': [
+    { name: 'hyperliquidChain', type: 'string' },
+    { name: 'agentAddress', type: 'address' },
+    { name: 'agentName', type: 'string' },
+    { name: 'nonce', type: 'uint64' },
+  ],
+};
+const ApproveBuilderFeeTypes = {
+  'HyperliquidTransaction:ApproveBuilderFee': [
+    { name: 'hyperliquidChain', type: 'string' },
+    { name: 'maxFeeRate', type: 'string' },
+    { name: 'builder', type: 'address' },
+    { name: 'nonce', type: 'uint64' },
+  ],
+};
 export interface Approval {
   masterAddress?: string;
   action: Record<string, unknown>;
@@ -70,6 +84,7 @@ export async function submitApproval(
     throw new AgentCliError('CONFIG_INVALID', 'Expected 65-byte signature');
   let recovered: string;
   try {
+    const { recoverTypedDataAddress } = await import('viem/utils');
     recovered = await recoverTypedDataAddress({
       ...pending.typedData,
       signature,
@@ -162,12 +177,13 @@ export async function resolvePendingApproval(
   create: () => Promise<Approval>,
   now = Date.now(),
   force = false,
+  template?: Approval,
 ): Promise<PendingApproval> {
   return withFileLock(path + '.lock', async () => {
-    const candidate = await create();
+    const reference = template ?? (await create());
     const network =
-      candidate.action.hyperliquidChain === 'Mainnet' ? 'mainnet' : 'testnet';
-    validateApproval(network, candidate);
+      reference.action.hyperliquidChain === 'Mainnet' ? 'mainnet' : 'testnet';
+    validateApproval(network, reference);
     if (!force)
       try {
         const stored = JSON.parse(
@@ -179,7 +195,7 @@ export async function resolvePendingApproval(
           isFreshApproval(stored.createdAt, now) &&
           stored.expiresAt === stored.createdAt + APPROVAL_MAX_AGE_MS &&
           approvalFingerprint(stored.approval) ===
-            approvalFingerprint(candidate)
+            approvalFingerprint(reference)
         )
           return stored;
       } catch (error) {
@@ -190,6 +206,8 @@ export async function resolvePendingApproval(
             { path },
           );
       }
+    const candidate = template ? await create() : reference;
+    if (template) validateApproval(network, candidate);
     const pending = {
       approval: candidate,
       createdAt: now,
@@ -250,6 +268,19 @@ export async function submitFreshApproval(
   });
 }
 export const rejectMasterKey = assertSafeInput;
+
+export function approvalTemplate(
+  config: Config,
+  type: 'approveAgent' | 'approveBuilderFee',
+  fields: Record<string, unknown>,
+): Approval {
+  if (!config.masterAddress)
+    throw new AgentCliError('CONFIG_INVALID', 'Master address required');
+  return {
+    ...approval(config.network, type, fields, 0),
+    masterAddress: config.masterAddress,
+  };
+}
 
 export async function newApproval(
   config: Config,

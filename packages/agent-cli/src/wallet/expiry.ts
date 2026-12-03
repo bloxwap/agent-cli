@@ -20,6 +20,9 @@ export async function expiryWarnings(
   const expiry = config.agentExpiry;
   if (!expiry) return [];
   const now = options.now ?? Date.now();
+  const days = (expiry - now) / 86400000;
+  const due = config.expiryWarningDays.filter((threshold) => days <= threshold);
+  if (!due.length) return [];
   const path = options.path ?? join(stateDir(), 'expiry-warnings.json');
   const scope = `${config.network}:${config.masterAddress?.toLowerCase() ?? 'uninitialized'}`;
   return withFileLock(path + '.lock', async () => {
@@ -31,11 +34,11 @@ export async function expiryWarnings(
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
-    const days = (expiry - now) / 86400000;
+    const emittedSet = new Set(emitted);
     const warnings = [];
-    for (const threshold of config.expiryWarningDays) {
+    for (const threshold of due) {
       const key = `${scope}:${config.agentAddress?.toLowerCase()}:${expiry}:${threshold}`;
-      if (days <= threshold && !emitted.includes(key)) {
+      if (!emittedSet.has(key)) {
         const warning = {
           scope,
           eventId: `expiry:${key}`,
@@ -50,6 +53,7 @@ export async function expiryWarnings(
             await events.append('agent_expiry_warning', data);
           })
         )(warning);
+        emittedSet.add(key);
         emitted.push(key);
         warnings.push(warning);
       }

@@ -34,6 +34,71 @@ export const eventSchema = z.object({
   paper: z.boolean().default(false),
 });
 export type RunnerEvent = z.infer<typeof eventSchema>;
+async function readEventsFrom(
+  path: string,
+  since: number,
+  types: EventType[],
+  limit: number,
+  scope: string | undefined,
+  startOffset: number,
+): Promise<{ events: RunnerEvent[]; nextOffset: number; size: number }> {
+  return withFileLock(path + '.lock', async () => {
+    const repaired = await repairTornTail(path);
+    let size: number;
+    try {
+      size = (await stat(path)).size;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+        return { events: [], nextOffset: 0, size: 0 };
+      throw error;
+    }
+    const start =
+      startOffset > 0 && !repaired.repaired && startOffset <= size
+        ? startOffset
+        : 0;
+    if (start >= size) return { events: [], nextOffset: size, size };
+    const typeSet = types.length ? new Set(types) : null;
+    const input = createReadStream(path, { encoding: 'utf8', start });
+    const lines = createInterface({ input, crlfDelay: Infinity });
+    const result: RunnerEvent[] = [];
+    let bytes = 0;
+    let offset = start;
+    try {
+      for await (const line of lines) {
+        const lineBytes = Buffer.byteLength(line) + 1;
+        if (!line) {
+          offset += lineBytes;
+          continue;
+        }
+        const event = eventSchema.parse(JSON.parse(line));
+        if (
+          event.seq <= since ||
+          (typeSet && !typeSet.has(event.type)) ||
+          (scope && event.scope !== scope)
+        ) {
+          offset += lineBytes;
+          continue;
+        }
+        const sizeBytes = lineBytes - 1;
+        if (
+          Number.isFinite(limit) &&
+          result.length &&
+          bytes + sizeBytes > 512_000
+        )
+          break;
+        result.push(event);
+        bytes += sizeBytes;
+        offset += lineBytes;
+        if (result.length >= limit) break;
+      }
+    } finally {
+      lines.close();
+      input.destroy();
+    }
+    return { events: result, nextOffset: Math.min(offset, size), size };
+  });
+}
+
 export async function readEvents(
   path = join(stateDir(), 'events.jsonl'),
   since = 0,
@@ -41,41 +106,7 @@ export async function readEvents(
   limit = Number.POSITIVE_INFINITY,
   scope?: string,
 ): Promise<RunnerEvent[]> {
-  return withFileLock(path + '.lock', async () => {
-    await repairTornTail(path);
-    try {
-      await stat(path);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-      throw error;
-    }
-    const input = createReadStream(path, { encoding: 'utf8' });
-    const lines = createInterface({ input, crlfDelay: Infinity });
-    const result: RunnerEvent[] = [];
-    let bytes = 0;
-    try {
-      for await (const line of lines) {
-        if (!line) continue;
-        const event = eventSchema.parse(JSON.parse(line));
-        if (
-          event.seq <= since ||
-          (types.length && !types.includes(event.type)) ||
-          (scope && event.scope !== scope)
-        )
-          continue;
-        const size = Buffer.byteLength(line);
-        if (Number.isFinite(limit) && result.length && bytes + size > 512_000)
-          break;
-        result.push(event);
-        bytes += size;
-        if (result.length >= limit) break;
-      }
-    } finally {
-      lines.close();
-      input.destroy();
-    }
-    return result;
-  });
+  return (await readEventsFrom(path, since, types, limit, scope, 0)).events;
 }
 export class EventStore {
   private pending = new Set<Promise<unknown>>();
@@ -108,23 +139,33 @@ export class EventStore {
         );
       return withFileLock(this.path + '.lock', async () => {
         const repaired = await repairTornTail(this.path);
+        let knownTail: string | undefined = repaired.tail;
         const write = (eventType: EventType, value: unknown, id: string) =>
-          appendOnce(this.path, id, async () => {
-            const tail = await journalTail(this.path);
-            const previous = tail.tail
-              ? eventSchema.parse(JSON.parse(tail.tail)).seq
-              : 0;
-            return eventSchema.parse({
-              seq: previous + 1,
-              timestamp: new Date().toISOString(),
-              type: eventType,
-              data: redact(value),
-              scope,
-              eventId: id,
-              mode: this.paper ? 'paper' : 'live',
-              paper: this.paper,
-            });
-          });
+          appendOnce(
+            this.path,
+            id,
+            async () => {
+              const tailText =
+                knownTail !== undefined
+                  ? knownTail
+                  : (await journalTail(this.path)).tail;
+              const previous = tailText
+                ? eventSchema.parse(JSON.parse(tailText)).seq
+                : 0;
+              knownTail = undefined;
+              return eventSchema.parse({
+                seq: previous + 1,
+                timestamp: new Date().toISOString(),
+                type: eventType,
+                data: redact(value),
+                scope,
+                eventId: id,
+                mode: this.paper ? 'paper' : 'live',
+                paper: this.paper,
+              });
+            },
+            { skipRepair: true },
+          );
         if (repaired.repaired)
           await write(
             'journal_repaired',
@@ -153,22 +194,53 @@ export async function followEvents(options: {
   interval?: number;
   scope?: string | (() => Promise<string>);
 }) {
+  const path = options.path ?? join(stateDir(), 'events.jsonl');
+  const types = options.types ?? [];
   let since = options.since ?? 0;
+  let lastIno: number | undefined;
+  let lastSize = -1;
+  let offset = 0;
+  let lastScope: string | undefined;
   while (!options.signal?.aborted) {
     const scope =
       typeof options.scope === 'function'
         ? await options.scope()
         : options.scope;
-    for (const event of await readEvents(
-      options.path,
-      since,
-      options.types,
-      1000,
-      scope,
-    )) {
-      options.write(event);
-      since = event.seq;
+    let info: { ino: number; size: number } | null = null;
+    try {
+      info = await stat(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
+    if (info) {
+      const sameFile = info.ino === lastIno;
+      const unchanged =
+        sameFile &&
+        info.size === lastSize &&
+        offset >= info.size &&
+        scope === lastScope;
+      if (!unchanged) {
+        const startOffset =
+          sameFile && info.size >= offset && scope === lastScope ? offset : 0;
+        const { events: batch, nextOffset, size } = await readEventsFrom(
+          path,
+          since,
+          types,
+          1000,
+          scope,
+          startOffset,
+        );
+        for (const event of batch) {
+          options.write(event);
+          since = event.seq;
+        }
+        lastIno = info.ino;
+        lastSize = size;
+        offset = nextOffset;
+        lastScope = scope;
+      }
+    }
+    if (options.signal?.aborted) break;
     await new Promise<void>((resolve) => {
       const timer = setTimeout(done, options.interval ?? 250);
       function done() {

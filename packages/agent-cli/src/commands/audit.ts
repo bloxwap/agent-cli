@@ -2,8 +2,12 @@ import { executionScope } from '../core/operations.js';
 import { commandConfig } from './read.js';
 import { z } from 'zod';
 import { register } from '../core/router.js';
-import { readAudit, verifyAudit, auditStoreFor } from '../core/audit.js';
-import { resolveMode } from '../core/mode.js';
+import {
+  readAudit,
+  verifyAudit,
+  auditStoreFor,
+  type AuditEntry,
+} from '../core/audit.js';
 register('audit', {
   description: 'Verify and query the hash-chained trading audit',
   schema: z.object({
@@ -15,27 +19,31 @@ register('audit', {
     cloid: z.string().optional(),
   }),
   execute: async (input, context) => {
-    const entries = await readAudit(
-      auditStoreFor(await resolveMode(context)).path,
-    );
+    const config = await commandConfig(context);
+    const [entries, scope] = await Promise.all([
+      readAudit(auditStoreFor(config.mode).path),
+      input.allScopes ? Promise.resolve(undefined) : executionScope(config),
+    ]);
     verifyAudit(entries);
-    const scope = input.allScopes
-      ? undefined
-      : await executionScope(await commandConfig(context));
+    const since = input.since as number;
+    const limit = input.limit as number;
+    const intentFilter = (input.intentId ?? input.intent) as string | undefined;
+    const cloidFilter = input.cloid as string | undefined;
+    const result: AuditEntry[] = [];
     let bytes = 0;
-    return entries
-      .filter(
-        (entry) =>
-          (!scope || entry.scope === scope) &&
-          entry.seq > (input.since as number) &&
-          ((!input.intent && !input.intentId) ||
-            entry.intentId === (input.intentId ?? input.intent)) &&
-          (!input.cloid || entry.cloid === input.cloid),
+    for (const entry of entries) {
+      if (
+        (scope && entry.scope !== scope) ||
+        entry.seq <= since ||
+        (intentFilter && entry.intentId !== intentFilter) ||
+        (cloidFilter && entry.cloid !== cloidFilter)
       )
-      .slice(0, input.limit as number)
-      .filter((entry, index) => {
-        bytes += Buffer.byteLength(JSON.stringify(entry));
-        return index === 0 || bytes < 512_000;
-      });
+        continue;
+      bytes += Buffer.byteLength(JSON.stringify(entry));
+      if (result.length > 0 && bytes >= 512_000) break;
+      result.push(entry);
+      if (result.length >= limit) break;
+    }
+    return result;
   },
 });

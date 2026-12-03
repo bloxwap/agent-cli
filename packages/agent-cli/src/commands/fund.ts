@@ -68,6 +68,7 @@ export async function fund(
       d.expiresAt > Date.now() &&
       d.state === 'awaiting_funds',
   );
+  let parsed: ReturnType<typeof validateQuote> | undefined;
   if (!deposit) {
     const quote = await (
       dependencies.relay ??
@@ -77,7 +78,7 @@ export async function fund(
           : 'https://api.relay.link',
       )
     ).quote(request);
-    const parsed = validateQuote(quote, request, input.originDecimals);
+    parsed = validateQuote(quote, request, input.originDecimals);
     if (amount < BigInt(parsed.minAmount))
       throw new AgentCliError('INVALID_SIZE', 'Below minimum deposit', {
         minimum: parsed.minAmount,
@@ -108,11 +109,13 @@ export async function fund(
           item.expiresAt > Date.now() &&
           item.state === 'awaiting_funds',
       );
-      if (raced) deposit = raced;
-      else fresh.push(deposit!);
+      if (raced) {
+        deposit = raced;
+        parsed = undefined;
+      } else fresh.push(deposit!);
     });
   }
-  const parsed = validateQuote(deposit.quote, request, input.originDecimals);
+  parsed ??= validateQuote(deposit.quote, request, input.originDecimals);
   const received = formatUsdc(
     BigInt(parsed.expectedReceived),
     parsed.receivedDecimals,

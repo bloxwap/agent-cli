@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { register } from '../core/router.js';
 import { commandConfig } from './read.js';
 import { type Config } from '../core/config.js';
-import { roundSize, roundPrice } from '../core/hlclient.js';
+import { roundSize, roundPrice } from '../core/meta.js';
 import { approvedBuilder, builderRate } from '../core/builder.js';
 import {
   assertCanTrade,
@@ -44,14 +44,16 @@ export async function prepareOrder(
   input: OrderInput,
   services: TradingServices,
 ) {
-  const market = await services.market(input.coin);
-  const size = roundSize(input.size, market.szDecimals);
   let price = input.price;
-  if (
+  const needsMid =
     input.type === 'market' ||
-    ((input.type === 'tp' || input.type === 'sl') && !price)
-  ) {
-    const mid = (await services.mids())[input.coin];
+    ((input.type === 'tp' || input.type === 'sl') && !price);
+  const [market, prefetchedMids] = needsMid
+    ? await Promise.all([services.market(input.coin), services.mids()])
+    : [await services.market(input.coin), undefined];
+  const size = roundSize(input.size, market.szDecimals);
+  if (needsMid) {
+    const mid = prefetchedMids![input.coin];
     if (!mid) throw new AgentCliError('UNKNOWN_MARKET', 'Missing market price');
     price = boundedMarketPrice(
       mid,
@@ -62,6 +64,12 @@ export async function prepareOrder(
   }
   if (!price) throw new AgentCliError('INVALID_PRICE', 'Provide limit price');
   price = roundPrice(price, market.szDecimals);
+  const riskServices: TradingServices = {
+    ...services,
+    market: async (coin) =>
+      coin === input.coin ? market : services.market(coin),
+    ...(prefetchedMids ? { mids: async () => prefetchedMids } : {}),
+  };
   await checkRisk(
     config,
     {
@@ -72,7 +80,7 @@ export async function prepareOrder(
       leverage: 1,
       reduceOnly: input.reduceOnly,
     },
-    services,
+    riskServices,
   );
   let type: unknown = {
     limit: { tif: input.type === 'market' ? 'Ioc' : input.tif },
@@ -143,12 +151,6 @@ export async function placeOrder(
       const existing = await clients.orderByCloid(cloid);
       if (record.state === 'submitting' && !existing)
         throw unknownOrder(record);
-      const builder =
-        config.builder.fee === 0
-          ? undefined
-          : config.mode === 'paper'
-            ? { b: config.builder.address.toLowerCase(), f: config.builder.fee }
-            : await approvedBuilder(config);
       if (existing) {
         // A known local binding is required; an unrelated exchange order must
         // not be silently adopted as the outcome of this request.
@@ -169,8 +171,19 @@ export async function placeOrder(
           idempotent: true,
         };
       }
-      if (!orderInput.reduceOnly)
-        await reconcilePendingOrders(config, clients.orderByCloid);
+      const [builder] = await Promise.all([
+        config.builder.fee === 0
+          ? Promise.resolve(undefined)
+          : config.mode === 'paper'
+            ? Promise.resolve({
+                b: config.builder.address.toLowerCase(),
+                f: config.builder.fee,
+              })
+            : approvedBuilder(config),
+        !orderInput.reduceOnly
+          ? reconcilePendingOrders(config, clients.orderByCloid)
+          : Promise.resolve(),
+      ]);
       const order = await prepareOrder(config, orderInput, clients);
       record.state = 'submitting';
       await updateOrderRecord(record);
@@ -249,15 +262,15 @@ export function boundedMarketPrice(
   const bound =
     (units * (side === 'buy' ? 1000000000n + ratio : 1000000000n - ratio)) /
     1000000000n;
-  const rounded = roundPrice(formatUsdc(bound, 18), szDecimals);
-  if (side === 'buy' || parseUsdc(rounded, 18) >= bound) return rounded;
+  const boundText = formatUsdc(bound, 18);
+  const rounded = roundPrice(boundText, szDecimals);
+  if (side === 'buy') return rounded;
+  const roundedUnits = parseUsdc(rounded, 18);
+  if (roundedUnits >= bound) return rounded;
   const precision = Math.max(
     0,
-    Math.min(
-      6 - szDecimals,
-      4 - Math.floor(Math.log10(Number(formatUsdc(bound, 18)))),
-    ),
+    Math.min(6 - szDecimals, 4 - Math.floor(Math.log10(Number(boundText)))),
   );
   const tick = 10n ** BigInt(18 - precision);
-  return formatUsdc(parseUsdc(rounded, 18) + tick, 18);
+  return formatUsdc(roundedUnits + tick, 18);
 }

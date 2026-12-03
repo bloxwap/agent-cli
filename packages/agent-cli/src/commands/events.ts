@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { register } from '../core/router.js';
 import { executionScope } from '../core/operations.js';
@@ -10,7 +11,7 @@ import {
   eventTypes,
   type EventType,
 } from '../runner/events.js';
-import { paperDir, resolveMode } from '../core/mode.js';
+import { paperDir } from '../core/mode.js';
 register('events', {
   description: 'Replay or follow JSON-line runner events',
   schema: z.object({
@@ -21,10 +22,9 @@ register('events', {
     types: z.array(z.enum(eventTypes)).default([]),
   }),
   execute: async (input, context) => {
-    const paper = (await resolveMode(context, 'events')) === 'paper';
-    const scope = input.allScopes
-      ? undefined
-      : await executionScope(await commandConfig(context));
+    const config = await commandConfig(context);
+    const paper = config.mode === 'paper';
+    const scope = input.allScopes ? undefined : await executionScope(config);
     const path = paper
       ? join(paperDir(), 'events.jsonl')
       : join(stateDir(), 'events.jsonl');
@@ -41,13 +41,23 @@ register('events', {
     const stop = () => abort.abort();
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
+    let cachedPaperScope = scope;
+    let cachedStateFingerprint: string | undefined;
+    const paperStatePath = join(paperDir(), 'state.json');
+    const paperScope = async () => {
+      const fp = await stat(paperStatePath, { bigint: true })
+        .then((s) => `${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`)
+        .catch(() => 'missing');
+      if (cachedPaperScope && fp === cachedStateFingerprint)
+        return cachedPaperScope;
+      cachedPaperScope = await executionScope(config);
+      cachedStateFingerprint = fp;
+      return cachedPaperScope;
+    };
     try {
       await followEvents({
         path,
-        scope:
-          paper && !input.allScopes
-            ? async () => executionScope(await commandConfig(context))
-            : scope,
+        scope: paper && !input.allScopes ? paperScope : scope,
         since: input.since as number,
         types: input.types as EventType[],
         signal: abort.signal,

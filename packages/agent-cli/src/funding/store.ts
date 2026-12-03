@@ -173,8 +173,9 @@ export async function updateDeposits(
           state: deposit.state,
         });
       }
-    if (JSON.stringify(deposits) !== before)
-      await writeDeposits(deposits, path);
+    const after = JSON.stringify(deposits);
+    if (after !== before)
+      await atomicWrite(path, JSON.stringify(depositsSchema.parse(deposits)));
     try {
       await publish(deposits, path);
     } catch {
@@ -185,16 +186,21 @@ export async function updateDeposits(
 }
 
 async function publish(deposits: Deposit[], path: string) {
-  for (const deposit of deposits)
-    while (deposit.pendingEvents?.length) {
+  let published = false;
+  for (const deposit of deposits) {
+    if (!deposit.pendingEvents?.length) continue;
+    const scope = `${deposit.network}:${deposit.recipient.toLowerCase()}`;
+    while (deposit.pendingEvents.length) {
       const event = deposit.pendingEvents[0];
       await events.append('deposit', {
         id: deposit.id,
         state: event.state,
-        scope: `${deposit.network}:${deposit.recipient.toLowerCase()}`,
+        scope,
         eventId: event.eventId,
       });
       deposit.pendingEvents.shift();
-      await writeDeposits(deposits, path);
+      published = true;
     }
+  }
+  if (published) await writeDeposits(deposits, path);
 }
