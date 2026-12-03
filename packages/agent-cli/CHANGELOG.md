@@ -1,5 +1,15 @@
 # @bloxwap/agent-cli
 
+## 0.6.0
+
+### Minor Changes
+
+- Enforce audited runtime invariants and ship a full performance and optimization pass:
+
+  - **Runtime & durability invariants**: fsync-backed atomic state replacement, bakery file locks, durable order identity and reconciliation records, indexed append-once event/audit/trade journals with torn-tail repair, paper balance/outbox/schema invariants, runner RPC framing and liveness guarantees, and bound approval/deposit identities.
+  - **Startup & module graph**: lazy-load `viem`, `qrcode`, `ws`, runner/paper engines, and `skill-content`; switch `@bloxwap/hyperliquid` and `viem` to granular subpath imports; add `schema --all` for single-invocation schema export.
+  - **I/O, runner, paper & command optimizations**: incremental per-inode `logs --follow` and `events --follow` (removing unbounded memory growth and full-file re-reads), exponential tail reads, deduplicated `MetaCache` and `assetCtxs()` fetches, batch-memoized `modify`, parallelized pre-flight/status/funding calls, short-circuited idle deposit/expiry checks, and zero-I/O approval fingerprinting.
+
 ## 0.5.0
 
 ### Minor Changes
