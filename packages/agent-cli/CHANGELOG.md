@@ -1,5 +1,11 @@
 # @bloxwap/agent-cli
 
+## 0.6.1
+
+### Patch Changes
+
+- a2a3805: Bump `ws` to 8.23.0 (GHSA-37g9-w4hg-h9qr).
+
 ## 0.6.0
 
 ### Minor Changes
