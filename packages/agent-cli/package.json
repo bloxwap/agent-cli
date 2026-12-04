@@ -42,7 +42,7 @@
     "@bloxwap/hyperliquid": "^0.6.0",
     "@scure/bip39": "^2.4.0",
     "qrcode": "^1.5.4",
-    "ws": "^8.22.0",
+    "ws": "^8.23.0",
     "zod": "^4.6.7"
   },
   "description": "Agent-native Hyperliquid trading CLI with bring-your-own EOA agent signing and Relay funding",
