@@ -38,6 +38,7 @@
     "esbuild": "^0.28.1",
     "mdast-util-to-markdown": "2.1.2",
     "next": "16.4.6",
-    "tiny-secp256k1": "2.2.5"
+    "tiny-secp256k1": "2.2.5",
+    "ws": "8.23.0"
   }
 }
