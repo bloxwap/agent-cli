@@ -30,13 +30,14 @@
     "@types/node": "^26.6.5",
     "@types/qrcode": "^1.5.6",
     "@types/ws": "^8.18.2",
+    "@vitest/coverage-v8": "5.0.5",
+    "oxlint": "^1.90.0",
     "prettier": "^3.9.10",
+    "tsrs": "0.18.0-ts7.1.0-dev.20260929",
     "tsup": "^9.0.0",
     "typescript": "^7.0.2",
     "viem": "^2.57.20",
-    "vitest": "^5.0.5",
-    "tsrs": "0.18.0-ts7.1.0-dev.20260929",
-    "oxlint": "^1.90.0"
+    "vitest": "^5.0.5"
   },
   "dependencies": {
     "@bloxwap/hyperliquid": "^0.6.0",
