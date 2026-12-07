@@ -74,12 +74,10 @@ export function verifyAudit(entries: AuditEntry[]) {
   let previousHash = '0'.repeat(64);
   let seq = 0;
   for (const entry of entries) {
+    if (entry.seq !== ++seq || entry.previousHash !== previousHash)
+      throw new AgentCliError('INTERNAL', 'Audit chain integrity failure');
     const { hash, ...payload } = entry;
-    if (
-      entry.seq !== ++seq ||
-      entry.previousHash !== previousHash ||
-      digest(payload) !== hash
-    )
+    if (digest(payload) !== hash)
       throw new AgentCliError('INTERNAL', 'Audit chain integrity failure');
     previousHash = hash;
   }
@@ -106,9 +104,18 @@ export class AuditStore {
       const repaired = await repairTornTail(this.path);
       const fingerprint = await this.fingerprint();
       if (!this.cached || this.cached.fingerprint !== fingerprint) {
-        const entries = await readAuditEntries(this.path);
-        verifyAudit(entries);
-        this.cached = { fingerprint, last: entries.at(-1) };
+        let last: AuditEntry | undefined;
+        if (repaired.tail) {
+          const parsed = auditSchema.parse(JSON.parse(repaired.tail));
+          const { hash, ...payload } = parsed;
+          if (digest(payload) !== hash)
+            throw new AgentCliError(
+              'INTERNAL',
+              'Audit chain integrity failure',
+            );
+          last = parsed as AuditEntry;
+        }
+        this.cached = { fingerprint, last };
       }
       const write = async (
         nextStage: string,
@@ -130,11 +137,17 @@ export class AuditStore {
           };
           return { ...payload, hash: digest(payload) };
         };
-        const entry = eventId
-          ? await appendOnce(this.path, eventId, make, { skipRepair: true })
-          : await make();
-        auditSchema.parse(entry);
-        if (!eventId) await appendJournal(this.path, entry);
+        let entry: AuditEntry;
+        if (eventId) {
+          entry = await appendOnce(this.path, eventId, make, {
+            skipRepair: true,
+          });
+          auditSchema.parse(entry);
+        } else {
+          entry = await make();
+          auditSchema.parse(entry);
+          await appendJournal(this.path, entry);
+        }
         // A replay may return an older entry. Never rewind the chain head.
         const last =
           entry.seq > (this.cached?.last?.seq ?? 0) ? entry : this.cached?.last;

@@ -277,7 +277,7 @@ export function applyFill(state: PaperState, input: FillInput): PaperTrade {
         );
       position.size = f(next);
     }
-  } else if (signed !== 0n) {
+  } else {
     state.positions.push({
       coin: input.coin,
       size: f(signed),
@@ -460,11 +460,22 @@ export interface MarketTick {
   bookTime?: number;
   tradeTime?: number;
 }
-function triggered(order: PaperOrder, tick: MarketTick): string | null {
+interface ParsedTick {
+  bestBid?: bigint;
+  bestAsk?: bigint;
+  lastTradePx?: bigint;
+  markPx?: bigint;
+}
+function triggered(
+  order: PaperOrder,
+  tick: MarketTick,
+  parsed: ParsedTick,
+): string | null {
   const price = tick.lastTradePx ?? tick.markPx;
   if (!price || !order.triggerPx) return null;
-  const px = d(price),
-    trigger = d(order.triggerPx);
+  const px =
+    parsed.lastTradePx !== undefined ? parsed.lastTradePx : parsed.markPx!;
+  const trigger = d(order.triggerPx);
   const rising = order.side === 'A' ? px >= trigger : px <= trigger;
   if (order.tpsl === 'tp') return rising ? price : null;
   const stopping = order.side === 'A' ? px <= trigger : px >= trigger;
@@ -494,6 +505,14 @@ export function matchOrders(
     cancelledOids: [],
     triggeredOids: [],
   };
+  if (!state.orders.length) return result;
+  const parsed: ParsedTick = {
+    bestBid: tick.bestBid !== undefined ? d(tick.bestBid) : undefined,
+    bestAsk: tick.bestAsk !== undefined ? d(tick.bestAsk) : undefined,
+    lastTradePx:
+      tick.lastTradePx !== undefined ? d(tick.lastTradePx) : undefined,
+    markPx: tick.markPx !== undefined ? d(tick.markPx) : undefined,
+  };
   for (const order of [...state.orders]) {
     if (
       (onlyOid !== undefined && order.oid !== onlyOid) ||
@@ -501,17 +520,28 @@ export function matchOrders(
       (tick.time !== undefined && tick.time < order.placedAt)
     )
       continue;
-    const currentTick = {
-      ...tick,
-      ...(tick.bookTime !== undefined && tick.bookTime < order.placedAt
-        ? { bestBid: undefined, bestAsk: undefined }
-        : {}),
-      ...(tick.tradeTime !== undefined && tick.tradeTime < order.placedAt
-        ? { lastTradePx: undefined }
-        : {}),
-    };
+    const staleBook = tick.bookTime !== undefined && tick.bookTime < order.placedAt;
+    const staleTrade =
+      tick.tradeTime !== undefined && tick.tradeTime < order.placedAt;
+    const currentTick =
+      staleBook || staleTrade
+        ? {
+            ...tick,
+            ...(staleBook ? { bestBid: undefined, bestAsk: undefined } : {}),
+            ...(staleTrade ? { lastTradePx: undefined } : {}),
+          }
+        : tick;
+    const currentParsed =
+      staleBook || staleTrade
+        ? {
+            bestBid: staleBook ? undefined : parsed.bestBid,
+            bestAsk: staleBook ? undefined : parsed.bestAsk,
+            lastTradePx: staleTrade ? undefined : parsed.lastTradePx,
+            markPx: parsed.markPx,
+          }
+        : parsed;
     if (order.isTrigger) {
-      const price = triggered(order, currentTick);
+      const price = triggered(order, currentTick, currentParsed);
       if (!price) continue;
       if (
         order.reduceOnly &&
@@ -524,11 +554,7 @@ export function matchOrders(
       }
       result.triggeredOids.push(order.oid);
       if (order.triggerIsMarket) {
-        if (
-          !book ||
-          (tick.bookTime !== undefined && tick.bookTime < order.placedAt)
-        )
-          continue; // no fabricated liquidity when the feed is unavailable
+        if (!book || staleBook) continue; // no fabricated liquidity when the feed is unavailable
         try {
           const walk = walkBook(
             state,
@@ -562,11 +588,11 @@ export function matchOrders(
       } else {
         order.isTrigger = false;
         order.tif = 'Gtc';
-        fillCrossed(state, order, currentTick, builderFee, now, result);
+        fillCrossed(state, order, currentParsed, builderFee, now, result);
       }
       continue;
     }
-    fillCrossed(state, order, currentTick, builderFee, now, result);
+    fillCrossed(state, order, currentParsed, builderFee, now, result);
   }
   return result;
 }
@@ -588,25 +614,24 @@ function finishOrder(
 function fillCrossed(
   state: PaperState,
   order: PaperOrder,
-  tick: MarketTick,
+  parsed: ParsedTick,
   builderFee: number,
   now: number,
   result: MatchResult,
 ) {
-  const price =
+  const priceUnits =
     order.side === 'B'
-      ? (tick.bestAsk ?? tick.lastTradePx)
-      : (tick.bestBid ?? tick.lastTradePx);
-  if (!price) return;
+      ? (parsed.bestAsk ?? parsed.lastTradePx)
+      : (parsed.bestBid ?? parsed.lastTradePx);
+  if (priceUnits === undefined) return;
+  const limitUnits = d(order.limitPx);
   const crosses =
-    order.side === 'B'
-      ? d(price) <= d(order.limitPx)
-      : d(price) >= d(order.limitPx);
+    order.side === 'B' ? priceUnits <= limitUnits : priceUnits >= limitUnits;
   const tradedThrough =
-    tick.lastTradePx !== undefined &&
+    parsed.lastTradePx !== undefined &&
     (order.side === 'B'
-      ? d(tick.lastTradePx) <= d(order.limitPx)
-      : d(tick.lastTradePx) >= d(order.limitPx));
+      ? parsed.lastTradePx <= limitUnits
+      : parsed.lastTradePx >= limitUnits);
   if (!crosses && !tradedThrough) return;
   let sz = d(remainingSz(order));
   if (order.reduceOnly) {

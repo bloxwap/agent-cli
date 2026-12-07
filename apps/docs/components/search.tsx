@@ -27,7 +27,7 @@ export default function StaticSearch(props: SharedProps) {
     <SearchDialog search={search} onSearchChange={setSearch} isLoading={query.isLoading} {...props}>
       <SearchDialogOverlay />
       <SearchDialogContent>
-        <SearchDialogHeader><SearchDialogIcon /><SearchDialogInput /><SearchDialogClose /></SearchDialogHeader>
+        <SearchDialogHeader className="search-header"><SearchDialogIcon /><SearchDialogInput /><SearchDialogClose /></SearchDialogHeader>
         {query.error
           ? <div className="search-state">
             <Alert title="Search is unavailable" severity="error">

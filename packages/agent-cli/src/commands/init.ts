@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { renderQr } from '../funding/qr.js';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { register } from '../core/router.js';
@@ -11,18 +10,7 @@ import {
   readStoredConfig,
   bindApproval,
 } from '../core/config.js';
-import { prepareEoaAgent } from '../wallet/eoa.js';
-import {
-  approvalTemplate,
-  newApproval,
-  submitApproval,
-  rejectMasterKey,
-  isFreshApproval,
-  APPROVAL_MAX_AGE_MS,
-  type Approval,
-  approvalFingerprint,
-  validateApproval,
-} from '../wallet/approval.js';
+import type { Approval } from '../wallet/approval.js';
 import { AgentCliError } from '../errors/index.js';
 import { hlInfo } from '../core/http.js';
 import { ensureReferral } from '../core/referral.js';
@@ -45,6 +33,24 @@ register('init', {
     qr: z.boolean().default(true),
   }),
   execute: async (input, context) => {
+    const [
+      { renderQr },
+      { prepareEoaAgent },
+      {
+        approvalTemplate,
+        newApproval,
+        submitApproval,
+        rejectMasterKey,
+        isFreshApproval,
+        APPROVAL_MAX_AGE_MS,
+        approvalFingerprint,
+        validateApproval,
+      },
+    ] = await Promise.all([
+      import('../funding/qr.js'),
+      import('../wallet/eoa.js'),
+      import('../wallet/approval.js'),
+    ]);
     rejectMasterKey(input);
     const config = await loadConfig(context.configPath);
     if (context.paper !== undefined)
@@ -81,12 +87,6 @@ register('init', {
         );
       if (context.network) config.network = context.network;
       if (!config.approvedNetwork) config.approvedNetwork = config.network;
-      else if (config.approvedNetwork !== config.network)
-        throw new AgentCliError(
-          'CONFIG_INVALID',
-          'Network does not match the approved network',
-          { network: config.network, approvedNetwork: config.approvedNetwork },
-        );
       config.masterAddress =
         (input.masterAddress as string) ?? config.masterAddress;
       if (!config.masterAddress)

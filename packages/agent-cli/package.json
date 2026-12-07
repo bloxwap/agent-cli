@@ -15,10 +15,12 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "build": "node scripts/generate-skill.mjs && tsup src/cli.ts --format esm --clean --no-config && node scripts/finalize-build.mjs",
+    "build": "node scripts/generate-skill.mjs && tsup src/cli.ts --format esm --clean --no-config --minify && node scripts/finalize-build.mjs",
     "lint": "oxlint .",
     "typecheck": "node scripts/tsc-or-tsrs.mjs --noEmit",
     "test": "vitest run",
+    "coverage": "vitest run --coverage",
+    "bench": "bun bench/run.mjs",
     "test:e2e": "node scripts/e2e-testnet.mjs",
     "test:package": "node scripts/package-smoke.mjs",
     "build:binaries": "node scripts/generate-skill.mjs && node scripts/build-binaries.mjs",

@@ -11,7 +11,12 @@ import { stateDir } from '../core/config.js';
 import { paperDir } from '../core/mode.js';
 import { redact } from '../core/logger.js';
 import { withFileLock } from '../core/lock.js';
-import { repairTornTail, appendOnce, journalTail } from '../core/journal.js';
+import {
+  repairTornTail,
+  appendJournal,
+  appendOnce,
+  journalTail,
+} from '../core/journal.js';
 export const eventTypes = [
   'fill',
   'order_update',
@@ -125,12 +130,13 @@ export class EventStore {
         typeof obj.scope === 'string'
           ? obj.scope
           : (metadata?.scope ?? currentRequestContext()?.scope);
-      const eventId =
+      const explicitId =
         typeof obj.eventId === 'string'
           ? obj.eventId
           : scope && type === 'fill' && obj.tid !== undefined
             ? `${scope}:fill:${obj.tid}`
-            : randomUUID();
+            : undefined;
+      const eventId = explicitId ?? randomUUID();
       // The producer retries with the same eventId until both journals commit.
       if (type === 'fill')
         await auditFill(
@@ -140,39 +146,58 @@ export class EventStore {
       return withFileLock(this.path + '.lock', async () => {
         const repaired = await repairTornTail(this.path);
         let knownTail: string | undefined = repaired.tail;
-        const write = (eventType: EventType, value: unknown, id: string) =>
-          appendOnce(
-            this.path,
-            id,
-            async () => {
-              const tailText =
-                knownTail !== undefined
-                  ? knownTail
-                  : (await journalTail(this.path)).tail;
-              const previous = tailText
-                ? eventSchema.parse(JSON.parse(tailText)).seq
-                : 0;
-              knownTail = undefined;
-              return eventSchema.parse({
-                seq: previous + 1,
-                timestamp: new Date().toISOString(),
-                type: eventType,
-                data: redact(value),
-                scope,
-                eventId: id,
-                mode: this.paper ? 'paper' : 'live',
-                paper: this.paper,
-              });
-            },
-            { skipRepair: true },
-          );
+        const makeRecord = async (
+          eventType: EventType,
+          value: unknown,
+          id: string,
+        ) => {
+          const tailText =
+            knownTail !== undefined
+              ? knownTail
+              : (await journalTail(this.path)).tail;
+          const previous = tailText
+            ? eventSchema.parse(JSON.parse(tailText)).seq
+            : 0;
+          knownTail = undefined;
+          return eventSchema.parse({
+            seq: previous + 1,
+            timestamp: new Date().toISOString(),
+            type: eventType,
+            data: redact(value),
+            scope,
+            eventId: id,
+            mode: this.paper ? 'paper' : 'live',
+            paper: this.paper,
+          });
+        };
+        const write = async (
+          eventType: EventType,
+          value: unknown,
+          id: string,
+          idempotent: boolean,
+        ) => {
+          if (idempotent) {
+            return eventSchema.parse(
+              await appendOnce(
+                this.path,
+                id,
+                () => makeRecord(eventType, value, id),
+                { skipRepair: true },
+              ),
+            );
+          }
+          const record = await makeRecord(eventType, value, id);
+          await appendJournal(this.path, record);
+          return record;
+        };
         if (repaired.repaired)
           await write(
             'journal_repaired',
             { quarantine: repaired.quarantine ?? null },
             randomUUID(),
+            false,
           );
-        return eventSchema.parse(await write(type, payload, eventId));
+        return write(type, payload, eventId, explicitId !== undefined);
       });
     })();
     this.pending.add(operation);

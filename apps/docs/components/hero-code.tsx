@@ -54,6 +54,7 @@ export function HeroCode() {
         </span>
       </figcaption>
       <pre tabIndex={0} aria-label="Shell commands"><code>{highlight(SOURCE)}</code></pre>
+      <p className="code-status"><span aria-hidden="true" /> JSON output · external master custody</p>
     </figure>
   );
 }

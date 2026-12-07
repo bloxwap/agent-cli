@@ -84,11 +84,11 @@ export async function submitApproval(
     throw new AgentCliError('CONFIG_INVALID', 'Expected 65-byte signature');
   let recovered: string;
   try {
-    const { recoverTypedDataAddress } = await import('viem/utils');
-    recovered = await recoverTypedDataAddress({
+    const { recoverViemTypedDataAddress } = await import('./viem-recover.js');
+    recovered = await recoverViemTypedDataAddress({
       ...pending.typedData,
       signature,
-    } as Parameters<typeof recoverTypedDataAddress>[0]);
+    } as Parameters<typeof recoverViemTypedDataAddress>[0]);
   } catch {
     throw new AgentCliError('CONFIG_INVALID', 'Invalid approval signature');
   }

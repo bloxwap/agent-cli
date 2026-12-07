@@ -11,6 +11,8 @@
     "lint": "bun run --cwd packages/agent-cli lint",
     "typecheck": "bun run --cwd packages/agent-cli typecheck",
     "test": "bun run --cwd packages/agent-cli test",
+    "coverage": "bun run --cwd packages/agent-cli coverage",
+    "bench": "bun run --cwd packages/agent-cli bench",
     "docs:generate": "bun run build && node apps/docs/scripts/generate-content.mjs",
     "test:e2e": "bun run --cwd packages/agent-cli test:e2e",
     "test:package": "bun run --cwd packages/agent-cli test:package",

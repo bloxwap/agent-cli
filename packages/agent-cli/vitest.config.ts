@@ -9,6 +9,17 @@ export default defineConfig({
   test: {
     maxWorkers: 8,
     testTimeout: 15_000,
+    coverage: {
+      provider: 'v8',
+      include: ['src/**/*.ts'],
+      reporter: ['text', 'json-summary'],
+      thresholds: {
+        statements: 100,
+        branches: 100,
+        functions: 100,
+        lines: 100,
+      },
+    },
     projects: [
       {
         test: {

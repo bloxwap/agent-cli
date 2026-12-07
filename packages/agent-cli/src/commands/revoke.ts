@@ -9,12 +9,6 @@ import {
 } from '../core/trading.js';
 import { cancelOrders, cancelSchema } from './cancel.js';
 import { saveConfig, stateDir, type Config } from '../core/config.js';
-import {
-  approvalTemplate,
-  newApproval,
-  submitFreshApproval,
-  resolvePendingApproval,
-} from '../wallet/approval.js';
 import { activeRunner } from '../runner/lifecycle.js';
 import { hlInfo } from '../core/http.js';
 import { AgentCliError } from '../errors/index.js';
@@ -51,6 +45,12 @@ register('revoke', {
       // signature validation or remote requests can fail.
       if (previous)
         await cancelOrders(previous, cancelSchema.parse({ all: true }));
+      const {
+        approvalTemplate,
+        newApproval,
+        submitFreshApproval,
+        resolvePendingApproval,
+      } = await import('../wallet/approval.js');
       const path = join(
         stateDir(),
         `revoke-${config.network}-${config.masterAddress?.toLowerCase()}-${config.agentAddress.toLowerCase()}.json`,

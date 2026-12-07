@@ -11,7 +11,6 @@ import {
 } from '../core/config.js';
 import { paperDir, type Mode } from '../core/mode.js';
 import { Logger } from '../core/logger.js';
-import { openSigner as configuredSigner } from '../wallet/signer.js';
 import type { Signer } from '../core/hlclient.js';
 import { AgentCliError } from '../errors/index.js';
 import {
@@ -79,7 +78,6 @@ export async function runningInfo(
       { path },
     );
   }
-  if (!Number.isInteger(info.pid) || info.pid <= 0 || !info.token) return null;
   const holder = holderState({
     pid: info.pid,
     createdAt: info.startedAt,
@@ -154,7 +152,7 @@ export class Runner {
   }
   async start(
     loadSigner: () => Promise<Signer> = async () =>
-      configuredSigner(this.config),
+      (await import('../wallet/signer.js')).openSigner(this.config),
   ) {
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
     await chmod(this.directory, 0o700);

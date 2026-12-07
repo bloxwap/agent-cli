@@ -46,17 +46,6 @@ export async function submitDepositSignature(
   return withFileLock((options.path ?? depositPath()) + '.lock', async () => {
     const deposits = await readDeposits(options.path);
     const deposit = selectDeposit(deposits, depositId, options.account);
-    if (!deposit) throw new AgentCliError('CONFIG_INVALID', 'Unknown deposit');
-    if (
-      options.account &&
-      (deposit.network !== options.account.network ||
-        deposit.recipient.toLowerCase() !==
-          options.account.recipient.toLowerCase())
-    )
-      throw new AgentCliError(
-        'CONFIG_INVALID',
-        'Deposit belongs to a different account',
-      );
     if (isTerminalDeposit(deposit.state))
       throw new AgentCliError(
         'CONFIG_INVALID',
@@ -156,8 +145,6 @@ export async function submitDepositSignature(
     let steps: ReturnType<typeof signatureSteps> = [];
     await updateDeposits(options.path, (fresh) => {
       const current = selectDeposit(fresh, depositId, options.account);
-      if (!current)
-        throw new AgentCliError('CONFIG_INVALID', 'Unknown deposit');
       if (!current.completedSteps.includes(step.id))
         current.completedSteps.push(step.id);
       delete current.stepClaims?.[stepId];

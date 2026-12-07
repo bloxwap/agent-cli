@@ -31,19 +31,22 @@ function redactWith(value: unknown, secrets: string[]): unknown {
       const secret = secrets[i];
       if (safe.includes(secret)) safe = safe.replaceAll(secret, '[REDACTED]');
     }
-    return safe
-      .replace(PEM_RE, '[REDACTED]')
-      .replace(LONG_BASE64_RE, '[REDACTED]')
-      .replace(LONG_HEX_RE, '[REDACTED]')
-      .replace(BEARER_RE, 'Bearer [REDACTED]');
+    if (safe.length >= 27) safe = safe.replace(PEM_RE, '[REDACTED]');
+    if (safe.length >= 80) safe = safe.replace(LONG_BASE64_RE, '[REDACTED]');
+    if (safe.length >= 64) safe = safe.replace(LONG_HEX_RE, '[REDACTED]');
+    if (safe.length >= 7) safe = safe.replace(BEARER_RE, 'Bearer [REDACTED]');
+    return safe;
   }
-  if (Array.isArray(value)) return value.map((item) => redactWith(item, secrets));
+  if (Array.isArray(value))
+    return value.map((item) => redactWith(item, secrets));
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
-    for (const [key, v] of Object.entries(value))
+    for (const key in value as Record<string, unknown>) {
+      if (!Object.hasOwn(value, key)) continue;
       out[key] = SECRET_FIELD_KEY_RE.test(key)
         ? '[REDACTED]'
-        : redactWith(v, secrets);
+        : redactWith((value as Record<string, unknown>)[key], secrets);
+    }
     return out;
   }
   return value;

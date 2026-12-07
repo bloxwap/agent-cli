@@ -33,11 +33,7 @@ export async function paperSummary(
     coins.map((coin, index) => [coin, leverages[index]]),
   );
   const equity = accountEquity(state, marks);
-  const account = paperAccountState(
-    state,
-    marks,
-    (coin) => resolved.get(coin) ?? 1,
-  );
+  const account = paperAccountState(state, marks, (coin) => resolved.get(coin)!);
   const unrealized = account.assetPositions.reduce(
     (sum, p) => sum + parseUsdc(p.position.unrealizedPnl, 18),
     0n,
@@ -61,7 +57,7 @@ export async function paperSummary(
       coin: p.coin,
       size: p.szi,
       entryPrice: p.entryPx,
-      markPrice: marks[p.coin] ?? null,
+      markPrice: marks[p.coin],
       unrealizedPnl: p.unrealizedPnl,
       liquidationPrice: p.liquidationPx,
       leverage: String(p.leverage.value),

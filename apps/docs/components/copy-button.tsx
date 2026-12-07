@@ -4,36 +4,52 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { IconButton } from '@bloxwap/hig/react/button';
 
-/** A compact HIG icon button that copies `text`, with a check mark and a screen-reader status on success. */
-export function CopyButton({ text, label }: { text: string; label: string }) {
+/** A HIG icon button that copies `text`, with a check mark and a screen-reader status on success. */
+export function CopyButton({ text, label, copiedMessage = 'Code copied to clipboard.' }: {
+  text: string;
+  label: string;
+  copiedMessage?: string;
+}) {
   const pending = useRef(false);
-  const [result, setResult] = useState<'copied' | 'failed' | null>(null);
+  const [state, setState] = useState<'idle' | 'ok' | 'failed'>('idle');
 
   useEffect(() => {
-    if (result === null) return;
-    const timer = window.setTimeout(() => setResult(null), result === 'copied' ? 2000 : 5000);
+    setState('idle');
+  }, [text]);
+
+  useEffect(() => {
+    if (state === 'idle') return;
+    const timer = window.setTimeout(() => setState('idle'), state === 'ok' ? 2000 : 5000);
     return () => window.clearTimeout(timer);
-  }, [result]);
+  }, [state]);
 
   async function copy() {
     if (pending.current) return;
     pending.current = true;
     try {
       await navigator.clipboard.writeText(text);
-      setResult('copied');
+      setState('ok');
     } catch {
-      setResult('failed');
+      setState('failed');
     } finally {
       pending.current = false;
     }
   }
 
   return <>
-    <IconButton intent="ghost" label={label} data-shape="icon" data-hig-density="compact" title={result === 'copied' ? 'Copied!' : label} onClick={copy}>
-      {result === 'copied' ? <Check /> : <Copy />}
+    <IconButton
+      intent="ghost"
+      className="copy-btn"
+      label={label}
+      data-shape="icon"
+      data-state={state}
+      title={state === 'ok' ? 'Copied!' : label}
+      onClick={copy}
+    >
+      {state === 'ok' ? <Check /> : <Copy />}
     </IconButton>
-    <span role="status" className={result === 'failed' ? 'copy-feedback' : 'hig-sr-only'}>
-      {result === 'copied' ? 'Code copied to clipboard.' : result === 'failed' ? 'Could not copy. Select the code to copy it manually.' : ''}
+    <span role="status" className={state === 'failed' ? 'copy-feedback' : 'hig-sr-only'}>
+      {state === 'ok' ? copiedMessage : state === 'failed' ? 'Could not copy. Select the code to copy it manually.' : ''}
     </span>
   </>;
 }
