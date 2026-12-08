@@ -1,137 +1,111 @@
-# agent-cli
+<h1 align="center">Bloxwap Agent CLI</h1>
 
-An agent-native Hyperliquid trading CLI with JSON input/output, a persistent
-signing runner, bring-your-own agent wallets, Relay funding, a packaged agent skill,
-and a paper trading mode that runs against real mainnet market data.
+<p align="center"><strong>Agent-native Hyperliquid trading with local custody and paper trading. <a href="https://bloxwap.github.io/agent-cli/docs/">Read the docs</a>.</strong></p>
 
-Install: `npm i -g @bloxwap/agent-cli` or `bunx @bloxwap/agent-cli --help`.
-The requested Hyperliquid SDK declares Node **22.12+**; use that supported runtime
-or current Bun. No postinstall script.
+<p align="center">
+  <a href="https://www.npmjs.com/package/@bloxwap/agent-cli"><img alt="npm version" src="https://img.shields.io/npm/v/@bloxwap/agent-cli?color=blue&style=flat-square"></a>
+  <a href="https://www.npmjs.com/package/@bloxwap/agent-cli"><img alt="npm downloads" src="https://img.shields.io/npm/dm/@bloxwap/agent-cli.svg?style=flat-square"></a>
+</p>
 
-## Paper trading
+## Features
 
-Paper mode simulates every trade against **real mainnet Hyperliquid public
-market data** (info `l2Book`, WS `l2Book`/`trades`/`bbo`, `meta`, funding) and
-never signs or submits anything. No agent key, `approveAgent`, or deposit is
-needed. Enable it per command with the global `--paper` flag, persistently with
-`config set mode paper`, or for the runner with `run --paper`:
+- **Agent-native JSON.** Use flags, `--json`, or stdin; inspect command schemas, normalized errors, streamed events, and hash-chained audit records.
+- **Trading and funding.** Read markets and accounts, place and manage orders, set leverage, and request Relay funding quotes with transparent fees.
+- **Local custody.** Bring a dedicated EOA agent key, approve it from an external master wallet, and sign through a persistent local runner with configurable risk limits.
+- **Paper trading.** Simulate strategies against real mainnet Hyperliquid public market data without keys, signatures, deposits, or real funds.
+- **Packaged agent skill.** Install a version-matched skill for Claude Code or Codex with `agent-cli skill install`.
+
+## Installation
 
 ```sh
-node packages/agent-cli/dist/cli.js paper reset --yes
-node packages/agent-cli/dist/cli.js order --paper --json '{"coin":"BTC","side":"buy","size":"0.001","type":"market"}'
-node packages/agent-cli/dist/cli.js positions --paper
-node packages/agent-cli/dist/cli.js paper summary   # PnL, fees, funding, trades
+npm install -g @bloxwap/agent-cli
+agent-cli --help
+
+# Or run without a global install:
+bunx @bloxwap/agent-cli --help
 ```
 
-The local simulator fills market/IOC orders by walking the live book with
-slippage, rests limits until the market trades through them, supports
-reduce-only and TP/SL, charges Hyperliquid taker/maker fees plus the optional
-Bloxwap builder fee (zero by default), accrues funding, and approximates margin and liquidation
-with cross/isolated leverage. State lives under `~/.bloxwap/paper/` and
-survives restarts; `paper reset` clears it. Every output envelope and event is
-labeled `mode`/`paper`, paper state is fully separated from live state, and
-switching back with `config set mode live` requires an explicit `--yes`.
-Start agents in paper mode, then fund and go live only after the strategy is
-proven. See [docs/paper.md](docs/paper.md).
+The published CLI requires Node.js **22.12+** or current Bun. It has no install lifecycle scripts and supports script-disabled installation.
 
-## Testnet quickstart
+## Release status
 
-Bring your own wallet. Bloxwap ships no wallet, credentials, or hosted signer.
-Create a dedicated agent EOA yourself and set its key in your local environment
-or a mode-0600 file. Never use the master EOA as the agent or put any private
-key in CLI input.
+The current workspace version is `0.6.0`. The CLI is pre-1.0; review the [changelog](packages/agent-cli/CHANGELOG.md) before upgrading.
+
+## Usage
+
+Commands return `{ok:true,data}` or `{ok:false,code,message,retryable,details}` envelopes. QR output and logs use stderr; `events --follow` and `logs` stream JSON lines.
+
+```sh
+agent-cli schema order
+agent-cli market --coin BTC --network testnet
+```
+
+### Paper trading
+
+Use `--paper` per command, `config set mode paper` to persist the mode, or `run --paper` for the runner. Returning to live mode requires `config set mode live --yes`.
+
+```sh
+agent-cli paper reset --yes
+agent-cli run --paper --detach        # optional: continuous fills, funding, and liquidation ticks
+agent-cli order --paper --json '{"coin":"BTC","side":"buy","size":"0.001","type":"market"}'
+agent-cli positions --paper
+agent-cli paper summary               # PnL, fees, funding, and trades
+```
+
+The simulator walks the live book with slippage and models resting limits, reduce-only orders, TP/SL, leverage, fees, and funding. It does not model exchange queue priority and approximates margin, liquidation, and missed historical funding. Paper state is isolated under `~/.bloxwap/paper/`; resetting starts a new session while retaining old journals. Output envelopes and events are labeled with `mode` and `paper`. See [Paper trading](docs/paper.md).
+
+### Testnet quickstart
+
+Create a dedicated agent EOA yourself and set `BLOXWAP_EOA_KEY` locally, outside the CLI and any AI conversation. Never use the master EOA as the agent or put a private key or seed in CLI input.
+
+```sh
+agent-cli config set eoaKeyRef env:BLOXWAP_EOA_KEY
+agent-cli init --network testnet --master-address 0xYOUR_MASTER_ADDRESS
+
+# Sign the returned EIP-712 approval externally, then submit its 65-byte signature:
+agent-cli init --network testnet --signature 0xYOUR_AGENT_SIGNATURE
+
+# Fund through a supported testnet route and wait for approval and settled deposits:
+agent-cli status --network testnet
+agent-cli run --network testnet --detach
+agent-cli market --network testnet --coin BTC
+agent-cli events --follow --since 0
+```
+
+Testnet onboarding requires your own agent key, an external master approval, and testnet collateral. Continue only after `approved:true` and settled deposits. Relay HyperCore testnet routes may be unavailable; the default funding chain and token are mainnet values, so verify an explicit testnet route with `agent-cli schema fund` and never send real funds to a testnet example.
+
+Initialization applies the `BLOXWAP` referral when the account has none and preserves an existing referral. The default builder fee is zero; an optional non-zero fee requires separate master approval. See the [quickstart](https://bloxwap.github.io/agent-cli/docs/quickstart/) and [funding guide](docs/funding.md).
+
+## Documentation
+
+Browse the [hosted documentation](https://bloxwap.github.io/agent-cli/docs/) or the repository guides for the [agent workflow](docs/agent-workflow.md), [commands](docs/commands.md), [configuration](docs/config.md), [paper trading](docs/paper.md), [funding](docs/funding.md), [events](docs/events.md), and [errors](docs/errors.md).
+
+The packaged [SKILL.md](packages/agent-cli/SKILL.md) is also available at [bloxwap.github.io/agent-cli/SKILL.md](https://bloxwap.github.io/agent-cli/SKILL.md).
+
+## Development
+
+This npm workspace contains the publishable CLI in [`packages/agent-cli`](packages/agent-cli) and the Fumadocs app in [`apps/docs`](apps/docs). Repository development requires Node.js **24+**.
 
 ```sh
 bun install --frozen-lockfile
 npm run build
-node packages/agent-cli/dist/cli.js --help
+npm run lint
+npm run typecheck
+npm test
 
-# Set BLOXWAP_EOA_KEY to your agent key locally, outside the conversation:
-node packages/agent-cli/dist/cli.js config set eoaKeyRef env:BLOXWAP_EOA_KEY
-
-node packages/agent-cli/dist/cli.js init --network testnet --master-address 0xYOUR_MASTER_ADDRESS
-# Sign returned EIP-712 approval externally, then submit its 65-byte signature:
-node packages/agent-cli/dist/cli.js init --network testnet --signature 0xYOUR_SIGNATURE
-# Init applies the BLOXWAP referral if the account has none. Fund through a
-# supported route and continue only after approved:true and settled deposits.
-node packages/agent-cli/dist/cli.js status --network testnet
-node packages/agent-cli/dist/cli.js run --network testnet --detach
-node packages/agent-cli/dist/cli.js market --coin BTC
-node packages/agent-cli/dist/cli.js events --follow
-```
-
-Testnet onboarding requires your own agent key, an externally signed testnet
-master approval and testnet collateral. Relay HyperCore testnet routes may be
-unavailable; the e2e suite mocks Relay. Replace every placeholder with your own
-values. Never paste a private key or seed into CLI input or a conversation.
-
-## Architecture and custody
-
-```mermaid
-flowchart LR
-  Agent[Agent / CLI] -->|private JSON-RPC| Runner[Persistent runner]
-  Runner --> Signer[Your EOA agent key]
-  Signer -->|EIP-712 signature| HL[Hyperliquid exchange]
-  Agent --> Relay[Relay funding quote]
-  Master[External master wallet] -->|one-time approvals| HL
-  Runner --> Journal[Events / audit / logs]
-```
-
-You own all settings and signer credentials. The CLI reads your dedicated EOA
-agent key through a local secret reference and never persists it.
-Your master key always stays in your external wallet. Bloxwap never receives or
-stores these credentials on its infrastructure. Hyperliquid agent permissions
-prevent withdrawals from the master account. Local checks restrict typed data and
-enforce configured risk limits.
-Read [custody limits](docs/custody.md) before using a funded account.
-
-State: `~/.bloxwap`; config: `~/.bloxwap/config.json`; IPC:
-`~/.bloxwap/run.sock`; env prefix: `BLOXWAP_`. All local state is private to the OS
-user. The default Bloxwap builder address is
-`0x71b09A08257078A4d642F7Dd7315e656c837329a`, with `f=0` (no added fee).
-The default `BLOXWAP` referral is applied during approved onboarding when the
-account has no referral. Optional non-zero builder fees remain configurable and
-require master approval.
-
-## Development and docs
-
-`npm run build`, `npm run lint`, `npm run typecheck`, `npm test` must pass before
-committing. Unit tests mock services. `npm run test:e2e` is credential-gated;
-missing prerequisites fail before any request. The master-key
-testnet harness is CI-only; unit tests never access the network.
-
-The npm workspace keeps the publishable CLI in `packages/agent-cli` and the
-Fumadocs app in `apps/docs`. Use Node.js **24+** for repository development.
-The published CLI still supports Node.js **22.12+**.
-
-Type checking uses [tsrs](https://github.com/oxc-project/tsrs), the Rust port of
-TypeScript 7, pinned to `0.18.0-ts7.1.0-dev.20260929`. The shared wrapper uses its
-native binary on macOS arm64 and Linux x64/arm64 (glibc or musl), and automatically
-falls back to `tsc` on Windows, Intel Macs, or when the native binary is unavailable.
-TypeScript `^7.0.2` remains installed for the fallback. Run `npm run typecheck:tsc`
-and `npm run docs:check:tsc` to check explicitly with tsc, or set `TYPECHECK=tsc`
-for the normal check/build scripts. CLI bundling still uses tsup/esbuild.
-The lockfile also retains TypeScript 6.0.3 for tsup peers
-that need the JavaScript compiler API; workspace fallback checks use TypeScript 7.0.2.
-Docs builds run `next typegen` and the wrapper with `--noEmit` before `next build`;
-Next's duplicate type check is disabled. See the [development guide](apps/docs/content/docs/development.mdx).
-
-```sh
-bun install --frozen-lockfile
 npm run docs:dev       # http://localhost:3903/
 npm run docs:build     # static export at apps/docs/out
 npm run docs:check
-npm run docs:preview   # previews the export at port 3903
-npm run pack:cli       # packs only @bloxwap/agent-cli
 ```
 
-The site defaults to the host root; the docs are under `/docs/`. Pages CI sets
-`NEXT_PUBLIC_BASE_PATH=/agent-cli` for its deployment, builds and checks pull
-requests, and deploys main. Command schemas and the skill guide are generated
-from the CLI with `npm run docs:generate` and before docs builds.
-Agents can fetch the same packaged skill as plain Markdown at
-[SKILL.md](https://bloxwap.github.io/agent-cli/SKILL.md).
+Unit tests mock Hyperliquid and Relay; `npm run test:e2e` is credential-gated. Type checking uses tsrs with an automatic tsc fallback; run `npm run typecheck:tsc` and `npm run docs:check:tsc` to select tsc explicitly. See the [development guide](apps/docs/content/docs/development.mdx) and [docs app guide](apps/docs/README.md).
 
-[Docs index](docs/index.md), [security](docs/security.md),
-[error catalog](docs/errors.md), and [SKILL.md](packages/agent-cli/SKILL.md) remain
-available as repository Markdown. See [docs app README](apps/docs/README.md).
+## Security
+
+Bloxwap ships no wallet, credentials, or hosted signer. Config stores only an `env:` or mode-0600 `file:` reference to your agent key and its public address; the master key stays in your external wallet. Hyperliquid agent permissions prevent master-account withdrawals, but the signed envelope contains an action hash rather than its preimage. Local limits and exchange agent permissions are therefore essential boundaries; there is no remote signing policy. Anyone controlling the same OS user can use local signing credentials.
+
+State lives in `~/.bloxwap`, configuration in `~/.bloxwap/config.json`, and the runner socket at `~/.bloxwap/run.sock`. Environment variables use the `BLOXWAP_` prefix. Never put secrets in command arguments, repository files, issue reports, or conversations. Read [custody limits](docs/custody.md) and the [security model](docs/security.md) before using a funded account.
+
+## License
+
+[MIT](packages/agent-cli/LICENSE)

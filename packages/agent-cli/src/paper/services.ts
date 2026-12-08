@@ -21,7 +21,6 @@ import {
   matchOrders,
   positionOf,
   restOrder,
-  unrealizedPnl,
   walkBook,
   type PaperBook,
   type PaperOrder,
@@ -79,7 +78,7 @@ async function assetCtxs() {
   try {
     return await pending;
   } finally {
-    if (ctxInflight === pending) ctxInflight = null;
+    ctxInflight = null;
   }
 }
 export function paperData(): PaperData {
@@ -114,18 +113,36 @@ export function paperAccountState(
   marks: Record<string, string>,
   maxLeverageOf: (coin: string) => number,
 ): AccountState {
+  let marginUsed = 0n;
+  let notional = 0n;
+  let equity = parseUsdc(state.balance, 18);
   const positions = state.positions.map((position) => {
     const mark = marks[position.coin];
     if (!mark)
       throw new AgentCliError('POLICY_REJECTED', 'Paper mark unavailable', {
         coin: position.coin,
       });
+    const markUnits = parseUsdc(mark, 18);
+    if (markUnits <= 0n)
+      throw new AgentCliError(
+        'POLICY_REJECTED',
+        'Current paper mark unavailable',
+        { coin: position.coin },
+      );
+    const sizeUnits = parseUsdc(position.size, 18);
+    const entryUnits = parseUsdc(position.entryPx, 18);
+    const absSize = absBig(sizeUnits);
+    const pnl = (sizeUnits * (markUnits - entryUnits)) / SCALE;
+    equity += pnl;
+    const rawNotional = absSize * markUnits;
+    marginUsed += rawNotional / BigInt(position.leverage.value) / SCALE;
+    notional += rawNotional / SCALE;
     return {
       position: {
         coin: position.coin,
         szi: position.size,
         entryPx: position.entryPx,
-        unrealizedPnl: formatUsdc(unrealizedPnl(position, mark), 18),
+        unrealizedPnl: formatUsdc(pnl, 18),
         liquidationPx: liquidationPx(position, maxLeverageOf(position.coin)),
         leverage: {
           type: position.leverage.type,
@@ -134,19 +151,6 @@ export function paperAccountState(
       },
     };
   });
-  const marginUsed = state.positions.reduce(
-    (sum, p) => sum + (marks[p.coin] ? initialMargin(p, marks[p.coin]) : 0n),
-    0n,
-  );
-  const notional = state.positions.reduce(
-    (sum, p) =>
-      sum +
-      (marks[p.coin]
-        ? (absBig(parseUsdc(p.size, 18)) * parseUsdc(marks[p.coin], 18)) / SCALE
-        : 0n),
-    0n,
-  );
-  const equity = accountEquity(state, marks);
   return {
     marginSummary: {
       accountValue: formatUsdc(equity, 18),
@@ -186,19 +190,25 @@ export function paperTradingServices(
   store: PaperStore,
   data: PaperData = paperData(),
 ): TradingServices {
+  const buildAccountState = async (
+    state: PaperState,
+    marks: Record<string, string>,
+  ) => {
+    const coins = [...new Set(state.positions.map((p) => p.coin))];
+    const leverages = await Promise.all(
+      coins.map((coin) => data.maxLeverageOf(coin)),
+    );
+    const resolved = new Map<string, number>(
+      coins.map((coin, index) => [coin, leverages[index]]),
+    );
+    return paperAccountState(state, marks, (coin) => resolved.get(coin)!);
+  };
   return {
     exchange: paperExchange(config, store, data),
     market: (coin) => metaCache(paperDataNetwork).lookup(coin),
     state: async () => {
       const [state, marks] = await Promise.all([store.load(), data.marks()]);
-      const coins = [...new Set(state.positions.map((p) => p.coin))];
-      const leverages = await Promise.all(
-        coins.map((coin) => data.maxLeverageOf(coin)),
-      );
-      const resolved = new Map<string, number>(
-        coins.map((coin, index) => [coin, leverages[index]]),
-      );
-      return paperAccountState(state, marks, (coin) => resolved.get(coin) ?? 1);
+      return buildAccountState(state, marks);
     },
     orders: async () => paperOpenOrders(await store.load()),
     mids: () => data.mids(),
@@ -210,6 +220,24 @@ export function paperTradingServices(
       });
     },
     assetLeverage: async (coin) => leverageOf(await store.load(), coin).value,
+    riskSnapshot: async (coin, needsDailyLoss) => {
+      const [loaded, marks] = await Promise.all([store.load(), data.marks()]);
+      const now = Date.now();
+      const midnight = Math.floor(now / 86_400_000) * 86_400_000;
+      const state =
+        needsDailyLoss && loaded.dayStartAt < midnight
+          ? await store.update((s) => {
+              rolloverDay(s, marks, now);
+              return s;
+            })
+          : loaded;
+      return {
+        state: await buildAccountState(state, marks),
+        orders: paperOpenOrders(state),
+        leverage: leverageOf(state, coin).value,
+        dailyLoss: needsDailyLoss ? dailyLoss(state, marks) : '0',
+      };
+    },
     orderByCloid: async (cloid) => {
       const state = await store.load();
       const resting = state.orders.find((order) => order.cloid === cloid);

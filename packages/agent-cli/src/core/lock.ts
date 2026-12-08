@@ -87,9 +87,14 @@ export function parseLock(raw: string, mtimeMs: number): LockRecord | null {
   const trimmed = raw.trim();
   try {
     const parsed = JSON.parse(trimmed) as Partial<LockRecord>;
-    if (parsed && Number.isInteger(parsed.pid) && (parsed.pid ?? 0) > 0)
+    if (
+      parsed &&
+      typeof parsed.pid === 'number' &&
+      Number.isInteger(parsed.pid) &&
+      parsed.pid > 0
+    )
       return {
-        pid: parsed.pid as number,
+        pid: parsed.pid,
         createdAt:
           typeof parsed.createdAt === 'number' ? parsed.createdAt : mtimeMs,
         token: typeof parsed.token === 'string' ? parsed.token : '',
@@ -104,10 +109,28 @@ export function parseLock(raw: string, mtimeMs: number): LockRecord | null {
 
 export async function readLock(path: string): Promise<LockRecord | null> {
   try {
-    const [raw, info] = await Promise.all([readFile(path, 'utf8'), stat(path)]);
+    const raw = await readFile(path, 'utf8');
+    const trimmed = raw.trim();
+    try {
+      const parsed = JSON.parse(trimmed) as Partial<LockRecord>;
+      if (
+        parsed &&
+        typeof parsed.pid === 'number' &&
+        Number.isInteger(parsed.pid) &&
+        parsed.pid > 0 &&
+        typeof parsed.createdAt === 'number'
+      )
+        return {
+          pid: parsed.pid,
+          createdAt: parsed.createdAt,
+          token: typeof parsed.token === 'string' ? parsed.token : '',
+        };
+    } catch {
+      // Legacy locks or incomplete timestamps fall back to stat + parseLock.
+    }
+    const info = await stat(path);
     return parseLock(raw, info.mtimeMs);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+  } catch {
     return null;
   }
 }
@@ -139,9 +162,10 @@ interface Claim extends LockRecord {
 // mutations of the legacy lock path, including dead-holder recovery. Removing
 // a dead contender can never remove a newer contender's file (names never reuse).
 // Unknown/corrupt holders fail closed; elapsed time is not proof of death.
-async function claims(directory: string): Promise<Claim[]> {
-  const names = (await readdir(directory)).filter((name) =>
-    name.endsWith('.json'),
+async function claims(directory: string, selfToken: string): Promise<Claim[]> {
+  const selfName = `${selfToken}.json`;
+  const names = (await readdir(directory)).filter(
+    (name) => name.endsWith('.json') && name !== selfName,
   );
   if (!names.length) return [];
   const loaded = await Promise.all(
@@ -200,7 +224,10 @@ async function publishClaim(path: string, claim: Claim) {
     if (!renamed) await unlink(temporary).catch(() => {});
   }
 }
-const pause = () => new Promise<void>((resolve) => setTimeout(resolve, 10));
+const pause = (attempt: number) =>
+  new Promise<void>((resolve) =>
+    setTimeout(resolve, Math.min(10, 1 << Math.min(attempt, 4))),
+  );
 
 export interface FileLease {
   token: string;
@@ -233,20 +260,17 @@ export async function acquireFileLock(
       );
   };
   await publishClaim(path, claim);
-  let ownsLegacy = false;
   try {
     const maximum = Math.max(
       0,
-      ...(await claims(directory)).map((item) => item.ticket ?? 0),
+      ...(await claims(directory, claim.token)).map((item) => item.ticket ?? 0),
     );
     if (!Number.isSafeInteger(maximum + 1))
       throw new AgentCliError('INTERNAL', 'Lock ticket exhausted');
     claim.ticket = maximum + 1;
     await publishClaim(path, claim);
-    for (;;) {
-      const others = (await claims(directory)).filter(
-        (item) => item.token !== claim.token,
-      );
+    for (let attempt = 0; ; attempt++) {
+      const others = await claims(directory, claim.token);
       if (
         !others.some(
           (item) =>
@@ -257,11 +281,11 @@ export async function acquireFileLock(
       )
         break;
       expired();
-      await pause();
+      await pause(attempt);
     }
     // Keep the familiar lock record for diagnostics and old on-disk state.
     // Only the elected contender may inspect/remove/create it.
-    for (;;) {
+    for (let attempt = 0; ; attempt++) {
       const temporary = `${lockPath}.${claim.token}.tmp`;
       try {
         await writeFile(temporary, JSON.stringify(claim), {
@@ -270,7 +294,6 @@ export async function acquireFileLock(
         });
         try {
           await link(temporary, lockPath);
-          ownsLegacy = true;
           break;
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
@@ -291,7 +314,7 @@ export async function acquireFileLock(
         throw error;
       }
       expired();
-      await pause();
+      await pause(attempt);
     }
     let released = false;
     return {
@@ -308,8 +331,6 @@ export async function acquireFileLock(
       },
     };
   } catch (error) {
-    if (ownsLegacy && (await readLock(lockPath))?.token === claim.token)
-      await unlink(lockPath);
     await unlink(path).catch(() => {});
     throw error;
   }

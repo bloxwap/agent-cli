@@ -13,7 +13,6 @@ import {
   type Config,
 } from './config.js';
 import type { ExchangeAdapter, Market } from './hlclient.js';
-import { openSigner } from '../wallet/signer.js';
 import { nextNonce } from './nonce.js';
 import { hlInfo } from './http.js';
 import { type AccountState, type OpenOrder } from '../commands/read.js';
@@ -23,8 +22,6 @@ import { assertTradeAction } from '../wallet/policy.js';
 import { mapHyperliquidError } from '../errors/mappers.js';
 import { evaluateRisk, type RiskIntent } from './risk.js';
 import { Logger } from './logger.js';
-import { PaperStore } from '../paper/store.js';
-import { paperTradingServices } from '../paper/services.js';
 import { paperDir } from './mode.js';
 import { withFileLock } from './lock.js';
 export interface TradingServices {
@@ -36,6 +33,15 @@ export interface TradingServices {
   dailyLoss?: () => Promise<string>;
   assetLeverage: (coin: string) => Promise<number>;
   orderByCloid: (cloid: string) => Promise<unknown | null>;
+  riskSnapshot?: (
+    coin: string,
+    needsDailyLoss: boolean,
+  ) => Promise<{
+    state: AccountState;
+    orders: OpenOrder[];
+    leverage: number;
+    dailyLoss: string;
+  }>;
 }
 export async function tradingServices(
   config: Config,
@@ -54,7 +60,9 @@ export async function tradingServices(
       'CONFIG_INVALID',
       'Runner signer belongs to a different approval identity; restart the runner',
     );
-  const signer = activeRunner?.signer ?? (await openSigner(config));
+  const signer =
+    activeRunner?.signer ??
+    (await (await import('../wallet/signer.js')).openSigner(config));
   const { createClients } = await import('./hlclient.js');
   const clients = createClients(config.network, signer, () =>
     nextNonce(signer.address),
@@ -131,12 +139,17 @@ export function assertLiveMode(config: Config, command: string) {
 export async function servicesForMode(
   config: Config,
 ): Promise<TradingServices> {
-  return config.mode === 'paper'
-    ? paperTradingServices(
-        config,
-        new PaperStore(undefined, config.paper.startingBalance),
-      )
-    : tradingServices(config);
+  if (config.mode === 'paper') {
+    const [{ PaperStore }, { paperTradingServices }] = await Promise.all([
+      import('../paper/store.js'),
+      import('../paper/services.js'),
+    ]);
+    return paperTradingServices(
+      config,
+      new PaperStore(undefined, config.paper.startingBalance),
+    );
+  }
+  return tradingServices(config);
 }
 export async function checkRisk(
   config: Config,
@@ -146,14 +159,34 @@ export async function checkRisk(
 ) {
   const needsDailyLoss =
     config.limits.dailyLoss !== undefined && !intent.reduceOnly;
-  const [market, state, orders, leverage, mids, loss] = await Promise.all([
-    services.market(intent.coin),
-    services.state(),
-    services.orders(),
-    accountLeverageFrom(services, intent.coin),
-    services.mids(),
-    needsDailyLoss ? requiredDailyLoss(services) : Promise.resolve('0'),
-  ]);
+  let market: Market;
+  let state: AccountState;
+  let orders: OpenOrder[];
+  let leverage: number;
+  let mids: Record<string, string>;
+  let loss: string;
+  if (services.riskSnapshot) {
+    const [resolvedMarket, resolvedMids, snapshot] = await Promise.all([
+      services.market(intent.coin),
+      services.mids(),
+      services.riskSnapshot(intent.coin, needsDailyLoss),
+    ]);
+    market = resolvedMarket;
+    mids = resolvedMids;
+    state = snapshot.state;
+    orders = snapshot.orders;
+    leverage = requireLeverage(snapshot.leverage, intent.coin);
+    loss = snapshot.dailyLoss;
+  } else {
+    [market, state, orders, leverage, mids, loss] = await Promise.all([
+      services.market(intent.coin),
+      services.state(),
+      services.orders(),
+      accountLeverageFrom(services, intent.coin),
+      services.mids(),
+      needsDailyLoss ? requiredDailyLoss(services) : Promise.resolve('0'),
+    ]);
+  }
   const mid = mids[intent.coin];
   const midUnits = mid ? parseUsdc(mid, 18) : 0n;
   if (!mid || midUnits <= 0n)
@@ -183,10 +216,6 @@ export async function checkRisk(
     else if (order.side === 'A') sells += parseUsdc(order.sz, 18);
   }
   intent = { ...intent, leverage, valuationPrice };
-  const logger = new Logger({
-    level: config.logLevel,
-    directory: join(config.mode === 'paper' ? paperDir() : stateDir(), 'logs'),
-  });
   try {
     return evaluateRisk(config, intent, {
       positionSize: position?.szi ?? '0',
@@ -197,6 +226,10 @@ export async function checkRisk(
       pendingSellSize: formatUsdc(sells, 18),
     });
   } catch (error) {
+    const logger = new Logger({
+      level: config.logLevel,
+      directory: join(config.mode === 'paper' ? paperDir() : stateDir(), 'logs'),
+    });
     logger.log('warn', 'Risk rejected', {
       error: mapHyperliquidError(error).toJSON(),
     });

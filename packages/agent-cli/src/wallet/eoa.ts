@@ -17,8 +17,8 @@ async function eoaAccount(config: Config, keyRef = config.eoaKeyRef) {
       'CONFIG_INVALID',
       'EOA key reference must resolve to a 32-byte hexadecimal key',
     );
-  const { privateKeyToAccount } = await import('viem/accounts');
-  const account = privateKeyToAccount(privateKey as `0x${string}`);
+  const { createViemAccount } = await import('./viem-account.js');
+  const account = createViemAccount(privateKey as `0x${string}`);
   if (account.address.toLowerCase() === config.masterAddress?.toLowerCase())
     throw new AgentCliError(
       'CONFIG_INVALID',

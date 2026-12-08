@@ -42,7 +42,11 @@ register('run', {
           runnerPidPath(paper ? 'paper' : 'live'),
         )),
       };
-    const { rpcServer } = await import('../runner/rpc.js');
+    const [{ rpcServer }, { loadAllCommands }] = await Promise.all([
+      import('../runner/rpc.js'),
+      import('./manifest.js'),
+    ]);
+    await loadAllCommands();
     if (paper) {
       const runner = new Runner(config, paperDir());
       const info = await runner.start(async () => undefined as never);

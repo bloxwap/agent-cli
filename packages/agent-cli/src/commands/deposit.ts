@@ -8,7 +8,6 @@ import {
 } from '../funding/signatures.js';
 import { commandConfig } from './read.js';
 import { assertLiveMode } from '../core/trading.js';
-import { AgentCliError } from '../errors/index.js';
 register('deposit', {
   description: 'Resume deposit steps or submit a master-wallet signature',
   schema: z.object({
@@ -38,7 +37,6 @@ register('deposit', {
       input.depositId as string,
       account,
     );
-    if (!deposit) throw new AgentCliError('CONFIG_INVALID', 'Unknown deposit');
     return { depositId: deposit.id, steps: signatureSteps(deposit) };
   },
 });

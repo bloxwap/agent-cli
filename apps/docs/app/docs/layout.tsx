@@ -6,7 +6,8 @@ import { baseOptions } from '@/lib/layout.shared';
 import { source } from '@/lib/source';
 
 export default function Layout({ children }: { children: ReactNode }) {
-  return <DocsLayout {...baseOptions()} tree={source.getPageTree()} sidebar={{
+  const { links: _links, ...options } = baseOptions();
+  return <DocsLayout {...options} tree={source.getPageTree()} sidebar={{
     defaultOpenLevel: 1,
     footer: <div className="docs-sidebar-footer">
       <a href="https://bloxwap.app" className="docs-app-link">Open Bloxwap <ArrowUpRight className="size-4" aria-hidden="true" /></a>

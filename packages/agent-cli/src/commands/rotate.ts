@@ -18,19 +18,7 @@ import {
   configSchema,
   bindApproval,
 } from '../core/config.js';
-import { prepareEoaAgent } from '../wallet/eoa.js';
-import { openSigner } from '../wallet/signer.js';
-import {
-  approvalTemplate,
-  newApproval,
-  submitApproval,
-  isFreshApproval,
-  APPROVAL_MAX_AGE_MS,
-  type Approval,
-  approvalSchema,
-  validateApproval,
-  approvalFingerprint,
-} from '../wallet/approval.js';
+import type { Approval } from '../wallet/approval.js';
 import { hlInfo } from '../core/http.js';
 import { activeRunner } from '../runner/lifecycle.js';
 import { AgentCliError } from '../errors/index.js';
@@ -47,18 +35,6 @@ export interface Rotation {
   swapped: boolean;
   revoked: boolean;
 }
-const rotationSchema = z.object({
-  old: configSchema,
-  next: configSchema,
-  approval: approvalSchema,
-  revoke: approvalSchema,
-  approvalCreatedAt: z.number().int().nonnegative().optional(),
-  approvalExpiresAt: z.number().int().nonnegative().optional(),
-  revokeCreatedAt: z.number().int().nonnegative().optional(),
-  revokeExpiresAt: z.number().int().nonnegative().optional(),
-  swapped: z.boolean(),
-  revoked: z.boolean(),
-});
 export async function rotationHandoff(
   rotation: Rotation,
   dependencies: {
@@ -93,6 +69,36 @@ register('rotate', {
     const current = await commandConfig(context);
     assertLiveMode(current, 'rotate');
     assertApprovedNetwork(current);
+    const [
+      { prepareEoaAgent },
+      { openSigner },
+      {
+        approvalTemplate,
+        newApproval,
+        submitApproval,
+        isFreshApproval,
+        APPROVAL_MAX_AGE_MS,
+        approvalSchema,
+        validateApproval,
+        approvalFingerprint,
+      },
+    ] = await Promise.all([
+      import('../wallet/eoa.js'),
+      import('../wallet/signer.js'),
+      import('../wallet/approval.js'),
+    ]);
+    const rotationSchema = z.object({
+      old: configSchema,
+      next: configSchema,
+      approval: approvalSchema,
+      revoke: approvalSchema,
+      approvalCreatedAt: z.number().int().nonnegative().optional(),
+      approvalExpiresAt: z.number().int().nonnegative().optional(),
+      revokeCreatedAt: z.number().int().nonnegative().optional(),
+      revokeExpiresAt: z.number().int().nonnegative().optional(),
+      swapped: z.boolean(),
+      revoked: z.boolean(),
+    });
     return withTradeLock(current, async () => {
       if (!current.masterAddress || !current.agentAddress)
         throw new AgentCliError('AGENT_NOT_APPROVED', 'Initialize first');
@@ -357,9 +363,7 @@ register('rotate', {
             'AGENT_NOT_APPROVED',
             'Replacement agent approval is not visible; keep the old agent until reconciled',
           );
-        const signer = await openSigner(
-          currentIsNext ? current : rotation.next,
-        );
+        const signer = await openSigner(current);
         if (activeRunner) {
           activeRunner.signer = signer;
           copyAgentFields(activeRunner.config, rotation.next);

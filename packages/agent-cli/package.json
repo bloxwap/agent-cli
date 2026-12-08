@@ -1,6 +1,6 @@
 {
   "name": "@bloxwap/agent-cli",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "type": "module",
   "bin": {
     "agent-cli": "dist/cli.js"
@@ -15,10 +15,12 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "build": "node scripts/generate-skill.mjs && tsup src/cli.ts --format esm --clean --no-config && node scripts/finalize-build.mjs",
+    "build": "node scripts/generate-skill.mjs && tsup src/cli.ts --format esm --clean --no-config --minify && node scripts/finalize-build.mjs",
     "lint": "oxlint .",
     "typecheck": "node scripts/tsc-or-tsrs.mjs --noEmit",
     "test": "vitest run",
+    "coverage": "vitest run --coverage",
+    "bench": "bun bench/run.mjs",
     "test:e2e": "node scripts/e2e-testnet.mjs",
     "test:package": "node scripts/package-smoke.mjs",
     "build:binaries": "node scripts/generate-skill.mjs && node scripts/build-binaries.mjs",
@@ -30,19 +32,20 @@
     "@types/node": "^26.6.5",
     "@types/qrcode": "^1.5.6",
     "@types/ws": "^8.18.2",
+    "@vitest/coverage-v8": "5.0.5",
+    "oxlint": "^1.90.0",
     "prettier": "^3.9.10",
+    "tsrs": "0.18.0-ts7.1.0-dev.20260929",
     "tsup": "^9.0.0",
     "typescript": "^7.0.2",
     "viem": "^2.57.20",
-    "vitest": "^5.0.5",
-    "tsrs": "0.18.0-ts7.1.0-dev.20260929",
-    "oxlint": "^1.90.0"
+    "vitest": "^5.0.5"
   },
   "dependencies": {
     "@bloxwap/hyperliquid": "^0.6.0",
     "@scure/bip39": "^2.4.0",
     "qrcode": "^1.5.4",
-    "ws": "^8.22.0",
+    "ws": "^8.23.0",
     "zod": "^4.6.7"
   },
   "description": "Agent-native Hyperliquid trading CLI with bring-your-own EOA agent signing and Relay funding",

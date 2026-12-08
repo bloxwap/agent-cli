@@ -141,7 +141,7 @@ export async function refreshConfig(config: Config) {
   const source = sources.get(config);
   if (!source) return config;
   const latest = await loadConfig(source.path);
-  if ((sources.get(latest)?.savedMode ?? 'live') !== source.savedMode)
+  if (sources.get(latest)!.savedMode !== source.savedMode)
     throw new AgentCliError(
       'CONFIG_INVALID',
       'Saved mode changed while the command was pending; retry with the intended mode',
@@ -279,10 +279,13 @@ export async function saveConfig(
         revision: (current?.revision ?? 0) + 1,
       });
       await writeConfigUnlocked(next, path);
-      if (config && typeof config === 'object') {
-        Object.assign(config, { revision: next.revision });
-        sources.set(config, { path: resolve(path), savedMode: next.mode });
-      }
+      Object.assign(config as Record<string, unknown>, {
+        revision: next.revision,
+      });
+      sources.set(config as object, {
+        path: resolve(path),
+        savedMode: next.mode,
+      });
       sources.set(next, { path: resolve(path), savedMode: next.mode });
       return next;
     }),

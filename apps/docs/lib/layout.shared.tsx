@@ -12,6 +12,7 @@ export function baseOptions(): BaseLayoutProps {
       </span>,
       url: '/',
     },
+    links: [{ text: 'Docs', url: '/docs', active: 'nested-url' }],
     themeSwitch: { enabled: false },
     githubUrl: repository,
   };

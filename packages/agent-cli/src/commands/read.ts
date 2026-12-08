@@ -101,7 +101,7 @@ export async function paperRead(name: string, startingBalance = 10_000) {
   const resolved = new Map<string, number>(
     coins.map((coin, index) => [coin, leverages[index]]),
   );
-  const maxLeverageOf = (coin: string) => resolved.get(coin) ?? 1;
+  const maxLeverageOf = (coin: string) => resolved.get(coin)!;
   const account = paperAccountState(state, marks, maxLeverageOf);
   if (name === 'balance') return accountBalance(account);
   if (name === 'positions') return positions(account);

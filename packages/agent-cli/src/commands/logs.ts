@@ -77,7 +77,7 @@ async function readAppendedLines(
     state.offset += bytesRead;
     const text = state.carry + buffer.subarray(0, bytesRead).toString('utf8');
     const parts = text.split('\n');
-    state.carry = parts.pop() ?? '';
+    state.carry = parts.pop()!;
     return parts;
   } finally {
     await handle.close();

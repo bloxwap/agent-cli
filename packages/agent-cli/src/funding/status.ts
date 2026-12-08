@@ -74,7 +74,7 @@ export function matchLedgerDeposit(
     }
     if (credit >= expected) {
       used.add(lowerHash);
-      return { hash, usdc: update.delta.usdc ?? '0' };
+      return { hash, usdc: update.delta.usdc! };
     }
   }
   return null;
@@ -225,7 +225,7 @@ export async function pollDeposits(
       // One destination transaction cannot be attributed to competing intents.
       const ambiguous =
         deposit.destinationTxHashes?.some(
-          (hash) => (txOwners.get(hash.toLowerCase()) ?? 0) > 1,
+          (hash) => txOwners.get(hash.toLowerCase())! > 1,
         ) ?? false;
       const credit = ambiguous
         ? null
@@ -297,16 +297,13 @@ export async function abandonDeposit(
   path?: string,
   account?: DepositAccount,
 ) {
-  let abandoned = false;
   await updateDeposits(path, (deposits) => {
     const deposit = selectDeposit(deposits, id, account);
-    if (!deposit) throw new AgentCliError('CONFIG_INVALID', 'Unknown deposit');
     if (isTerminalDeposit(deposit.state))
       throw new AgentCliError('CONFIG_INVALID', 'Deposit is already terminal', {
         state: deposit.state,
       });
     deposit.state = 'abandoned';
-    abandoned = true;
   });
-  return { depositId: id, state: abandoned ? 'abandoned' : 'abandoned' };
+  return { depositId: id, state: 'abandoned' as const };
 }
