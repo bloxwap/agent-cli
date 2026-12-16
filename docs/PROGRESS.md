@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Documentation share cards | done | The static site now renders 15 Glass cards with page-specific titles, categories and descriptions. |
 
-The CLI build, lint, typecheck and 517 tests passed. The documentation export verified all 15 cards under `/agent-cli`.
+The CLI build, lint, typecheck and 517 tests passed. The documentation export verified all 15 cards under `/agent-cli`. The follow-up patched the build dependencies and scoped coarse-pointer sizing to the docs controls. The dependency audit and pinned HIG drift check passed.
 
 ## Minimal hosted npm publishing — 2026-11-17
 

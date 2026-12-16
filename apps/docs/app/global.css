@@ -404,7 +404,7 @@ header button[aria-label], header a[aria-label], #nd-docs-layout button[aria-lab
   header a, header button, #nd-docs-layout button, #nd-sidebar a, [role='dialog'] button,
   .seg button, button[data-search-full], .docs-app-link, #nd-page .edit-on-github,
   .footer-lockup, .footer-col a, .footer-base a, .docs-sidebar-links a, .not-found-links a,
-  .hig-button { min-height: var(--hig-control); }
+  .hero-actions .hig-button, .not-found .hig-button, .install-command .copy-btn { min-height: var(--hig-control); }
   header button[aria-label], header a[aria-label], #nd-docs-layout button[aria-label], #nd-sidebar a[aria-label], [role='dialog'] button {
     min-width: var(--hig-control);
   }
