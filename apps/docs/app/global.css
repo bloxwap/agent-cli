@@ -210,13 +210,32 @@ html > body[data-scroll-locked] {
 }
 /* Same box as the Fumadocs header (max-w --fd-layout-width, 16px padding), so content lines up with the nav. */
 .home { width: 100%; max-width: var(--fd-layout-width, 1400px); padding: var(--hig-space-section) var(--hig-space-lg) 0; margin: 0 auto; }
+.hero { position: relative; isolation: isolate; }
+.hero::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(circle, color-mix(in srgb, var(--hig-info) 28%, transparent) 1px, transparent 1.4px) center / 1.5rem 1.5rem,
+    radial-gradient(ellipse at 76% 48%, color-mix(in srgb, var(--hig-info) 16%, transparent), transparent 60%);
+  mask-image: radial-gradient(ellipse 32% 50% at 76% 48%, currentColor 20%, transparent);
+}
+.hero .eyebrow { color: var(--hig-action); letter-spacing: .12em; }
+.hero .eyebrow > .status-dot { box-shadow: 0 0 .6rem var(--hig-action); }
+@media (max-width: 960px) {
+  .hero::before { display: none; }
+}
 .hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: var(--hig-space-section); padding-bottom: var(--hig-space-section); }
 .hero-copy { min-width: 0; }
 .eyebrow { display: flex; align-items: center; gap: var(--hig-space-sm); margin: 0; color: var(--color-fd-muted-foreground); font: var(--text-2xs) / 1.5 var(--font-mono); letter-spacing: .09em; text-transform: uppercase; }
 .status-dot { flex: none; width: 6px; height: 6px; border-radius: var(--hig-radius-pill); background: var(--color-fd-primary); }
-.hero h1 { margin: var(--hig-space-xl) 0 0; font-size: clamp(var(--hig-type-display-size), 4.4vw, 4rem); line-height: 1.07; font-weight: var(--hig-type-display-weight); letter-spacing: -.04em; }
-.hero h1 span { color: var(--color-fd-foreground); }
-.hero-description { max-width: 35rem; margin-top: var(--hig-space-xl); color: var(--color-fd-muted-foreground); line-height: 1.5; font-size: var(--text-lg); }
+.hero h1 {
+  margin: var(--hig-space-xl) 0 0;
+  font-size: clamp(2rem, 4.6vw, 4.25rem);
+  line-height: 1.07;
+  font-weight: 760;
+  letter-spacing: -0.02em;
+}
+.hero h1 span { color: var(--hig-action); }
+.hero-description { max-width: 31rem; margin-top: var(--hig-space-xl); color: color-mix(in srgb, var(--hig-text) 35%, var(--hig-muted)); line-height: 1.5; font-size: var(--text-lg); }
 .hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--hig-space-md); margin: var(--hig-space-xxl) 0 var(--hig-space-xl); }
 
 /* Segmented control (tablist): compact pill track with muted active thumb, matching the font and sfx docs. */
@@ -368,11 +387,9 @@ button[data-search-full] kbd {
 @media (max-width: 800px) {
   .home { padding-top: var(--hig-space-xxxl); }
   .hero { grid-template-columns: minmax(0, 1fr); gap: var(--hig-space-xxxl); padding-bottom: var(--hig-space-xxxl); }
-  .hero h1 { font-size: var(--text-6xl); }
 }
 @media (max-width: 600px) {
   .home { padding: var(--hig-space-xxxl) var(--hig-space-lg) 0; }
-  .hero h1 { font-size: clamp(2.25rem, 9vw, var(--hig-type-display-size)); }
   /* Share the row when both fit; otherwise each takes a full-width row (app pattern: full-width primary). */
   .hero-actions > .hig-button { flex: 1 1 auto; }
   .install-command { gap: var(--hig-space-sm); padding-left: var(--hig-space-lg); font-size: clamp(var(--text-xs), 3.4vw, var(--text-sm)); }
