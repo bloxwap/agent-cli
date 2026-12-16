@@ -1,5 +1,13 @@
 # Implementation progress
 
+## Glass social previews — 2026-12-16
+
+| Issue | State | Notes |
+| --- | --- | --- |
+| Documentation share cards | done | The static site now renders 15 Glass cards with page-specific titles, categories and descriptions. |
+
+The CLI build, lint, typecheck and 517 tests passed. The documentation export verified all 15 cards under `/agent-cli`.
+
 ## Minimal hosted npm publishing — 2026-11-17
 
 | Issue | State | Notes |
