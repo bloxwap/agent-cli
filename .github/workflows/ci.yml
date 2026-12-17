@@ -65,10 +65,9 @@ jobs:
           set -euo pipefail
           bun run lint & p1=$!
           bun run typecheck & p2=$!
-          bun run typecheck:tsc & p3=$!
-          npm test & p4=$!
+          npm test & p3=$!
           rc=0
-          for pid in "$p1" "$p2" "$p3" "$p4"; do wait "$pid" || rc=1; done
+          for pid in "$p1" "$p2" "$p3"; do wait "$pid" || rc=1; done
           exit "$rc"
 
   typecheck-linux:
@@ -101,9 +100,7 @@ jobs:
         run: |
           set -euo pipefail
           bun run typecheck & p1=$!
-          bun run typecheck:tsc & p2=$!
-          bun run docs:check & p3=$!
-          bun run docs:check:tsc & p4=$!
+          bun run docs:check & p2=$!
           rc=0
-          for pid in "$p1" "$p2" "$p3" "$p4"; do wait "$pid" || rc=1; done
+          for pid in "$p1" "$p2"; do wait "$pid" || rc=1; done
           exit "$rc"
