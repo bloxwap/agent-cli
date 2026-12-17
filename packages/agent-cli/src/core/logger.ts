@@ -14,11 +14,19 @@ const LONG_BASE64_RE = /[A-Za-z0-9+/]{80,}={0,2}/g;
 const LONG_HEX_RE = /(?:0x)?[a-fA-F0-9]{64,}/g;
 const BEARER_RE = /Bearer\s+\S+/gi;
 
+let cachedEnvSignature = '';
+let cachedSecretKeys: string[] = [];
+
 function envSecretValues(): string[] {
+  const keys = Object.keys(process.env);
+  const signature = keys.join('\0');
+  if (signature !== cachedEnvSignature) {
+    cachedEnvSignature = signature;
+    cachedSecretKeys = keys.filter((key) => SECRET_ENV_KEY_RE.test(key));
+  }
   const values: string[] = [];
-  for (const key in process.env) {
-    if (!SECRET_ENV_KEY_RE.test(key)) continue;
-    const secret = process.env[key];
+  for (let i = 0; i < cachedSecretKeys.length; i++) {
+    const secret = process.env[cachedSecretKeys[i]];
     if (secret && secret.length >= 4) values.push(secret);
   }
   return values;

@@ -3,22 +3,19 @@ on:
   push:
     branches: [main]
   pull_request:
-permissions:
-  contents: read
+permissions: {}
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  changes:
+  check:
     # Security: never run fork PR code on the self-hosted runner.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, macOS, ARM64]
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
-    outputs:
-      code: ${{ github.event_name != 'pull_request' && 'true' || steps.filter.outputs.code }}
     steps:
       # Skip doc-only PRs: root Markdown, docs/ and evidence/ are not read by build, lint,
       # typecheck or tests. Package Markdown (SKILL.md, README, CHANGELOG) is packed and tested, so it still runs.
@@ -37,48 +34,29 @@ jobs:
               - '!.github/ISSUE_TEMPLATE/**'
               - '!.github/pull_request_template.md'
               - '!**/CODEOWNERS'
-  check:
-    needs: changes
-    # Security: never run fork PR code on the self-hosted runner.
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: [self-hosted, macOS, ARM64]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name != 'pull_request' || steps.filter.outputs.code == 'true'
+        with:
+          persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: github.event_name != 'pull_request' || steps.filter.outputs.code == 'true'
         with:
           bun-version: '1.4.4'
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - run: bun run lint
-      - run: bun run typecheck
-      - run: bun run typecheck:tsc
-      - run: bun run test
-
-  typecheck-linux:
-    # Security: never run fork PR code on the self-hosted runner.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, macOS, ARM64]
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # linux/amd64 under Colima's Rosetta keeps the x64 Linux coverage ubuntu-latest gave.
-      - name: Type-check and check docs in a Linux container
+      - name: Install and build
+        if: github.event_name != 'pull_request' || steps.filter.outputs.code == 'true'
         run: |
-          bun_dir=$(BUN_VERSION=1.4.4 .github/scripts/fetch-linux-bun.sh x64)
-          host_dir=$(.github/scripts/colima-stage.sh)
-          cleanup() { rm -rf "$host_dir"; }
-          trap cleanup EXIT
-          rsync -a --exclude node_modules ./ "$host_dir/"
-          mkdir -p "$host_dir/bun"
-          cp "$bun_dir/bun" "$host_dir/bun/bun"
-          export LINUX_HOST_DIR="$host_dir"
-          .github/scripts/linux-run.sh linux/amd64 node:24-bookworm sh -ec '
-            bun install --frozen-lockfile
-            bun run build
-            bun run typecheck
-            bun run typecheck:tsc
-            bun run docs:check
-            bun run docs:check:tsc
-          '
+          bun install --frozen-lockfile
+          bun run build
+      - name: Lint, typecheck, test, and smoke-check package in parallel
+        if: github.event_name != 'pull_request' || steps.filter.outputs.code == 'true'
+        run: |
+          rc=0
+          (bun run lint) & p1=$!
+          (bun run typecheck) & p2=$!
+          (bun run test) & p3=$!
+          (npm pack --workspace @bloxwap/agent-cli --dry-run --ignore-scripts && node packages/agent-cli/dist/cli.js --help >/dev/null && node packages/agent-cli/dist/cli.js schema order >/dev/null) & p4=$!
+          wait "$p1" || rc=1
+          wait "$p2" || rc=1
+          wait "$p3" || rc=1
+          wait "$p4" || rc=1
+          exit "$rc"

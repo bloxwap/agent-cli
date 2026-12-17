@@ -1623,7 +1623,7 @@ describe('paper/engine coverage', () => {
       },
       mockData,
       0,
-      15, // short debounce timer
+      1, // short debounce timer
     );
     try {
       await engine.start();
@@ -1645,17 +1645,33 @@ describe('paper/engine coverage', () => {
 
       // Debounce timer: 2 non-matching book messages with no orders (canAnyOrderMatch returns false), wait for timer to flush
       const t0 = Date.now();
-      fb.push('l2Book', 'BTC', {
-        coin: 'BTC',
-        time: t0,
-        levels: [[], []],
-      });
-      fb.push('l2Book', 'BTC', {
-        coin: 'BTC',
-        time: t0 + 1,
-        levels: [], // covers levels[0] ?? [] and levels[1] ?? []
-      });
-      await new Promise((r) => setTimeout(r, 50));
+      const origUpdate = store.update.bind(store);
+      let resolveFlushed!: () => void;
+      const flushed = new Promise<void>((r) => (resolveFlushed = r));
+      const updateSpy = vi
+        .spyOn(store, 'update')
+        .mockImplementation(async (fn) => {
+          try {
+            return await origUpdate(fn);
+          } finally {
+            resolveFlushed();
+          }
+        });
+      try {
+        fb.push('l2Book', 'BTC', {
+          coin: 'BTC',
+          time: t0,
+          levels: [[], []],
+        });
+        fb.push('l2Book', 'BTC', {
+          coin: 'BTC',
+          time: t0 + 1,
+          levels: [], // covers levels[0] ?? [] and levels[1] ?? []
+        });
+        await flushed;
+      } finally {
+        updateSpy.mockRestore();
+      }
       await engine.flush();
 
       // Stale / invalid messages: wrong coin, missing time, stale time, older time, bad bbo, null bbo, non-array levels, empty trades object, stale/wrong-coin trade
@@ -2031,12 +2047,27 @@ describe('paper/engine coverage', () => {
       await engine2.start();
       await engine2.flush();
       // Schedule a pendingMarket entry
-      fb2.push('l2Book', 'BTC', {
-        coin: 'BTC',
-        time: Date.now(),
-        levels: [[], []],
-      });
-      await new Promise((r) => setTimeout(r, 20));
+      let resolveScheduled!: () => void;
+      const scheduled = new Promise<void>((r) => (resolveScheduled = r));
+      const origSetTimeout = globalThis.setTimeout;
+      const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        fn: (...args: unknown[]) => void,
+        ms?: number,
+        ...args: unknown[]
+      ) => {
+        if (ms === 60_000) resolveScheduled();
+        return origSetTimeout(fn, ms, ...args);
+      }) as typeof globalThis.setTimeout);
+      try {
+        fb2.push('l2Book', 'BTC', {
+          coin: 'BTC',
+          time: Date.now(),
+          levels: [[], []],
+        });
+        await scheduled;
+      } finally {
+        timeoutSpy.mockRestore();
+      }
       // Corrupt state.json so flushPendingMarket() fails during stop()
       await writeFile(store2.statePath, '{corrupt');
       // Also push an invalid book while emit('error') rejects so this.queue rejects during stop()

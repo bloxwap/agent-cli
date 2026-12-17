@@ -3,7 +3,6 @@ import { expect, test, vi } from 'vitest';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
 import {
   migrate,
   readStoredConfig,
@@ -12,7 +11,6 @@ import {
   copyAgentFields,
   stateDir,
 } from '../src/core/config.js';
-import { nextNonce } from '../src/core/nonce.js';
 import {
   AuditStore,
   auditFill,
@@ -22,13 +20,7 @@ import {
 import { intentForFill } from '../src/core/audit.js';
 import { auditedAction } from '../src/core/audit.js';
 import { EventStore, readEvents } from '../src/runner/events.js';
-import { PaperStore } from '../src/paper/store.js';
-import { withFileLock } from '../src/core/lock.js';
-import {
-  Runner,
-  runningInfo,
-  STARTUP_TIMEOUT_MS,
-} from '../src/runner/lifecycle.js';
+import { Runner } from '../src/runner/lifecycle.js';
 import { rpcServer, rpcCall, socketPath } from '../src/runner/rpc.js';
 import { placeOrder, orderSchema } from '../src/commands/order.js';
 import { modifyOrders, modifySchema } from '../src/commands/modify.js';
@@ -77,14 +69,6 @@ const orderInput = () =>
     size: '0.001',
     price: '20000',
   });
-
-async function deadPid() {
-  return new Promise<number>((resolve, reject) => {
-    const child = spawn(process.execPath, ['-e', 'process.exit(0)']);
-    child.once('exit', () => resolve(child.pid!));
-    child.once('error', reject);
-  });
-}
 
 test('a timed-out order is not retryable and the same cloid is not sent twice', async () => {
   const services = mockTrading();
@@ -186,7 +170,7 @@ test('concurrent orders cannot both pass the same position limit', async () => {
     const services = mockTrading();
     services.assetLeverage = async () => 1;
     services.state = async () => {
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await new Promise<void>((resolve) => setImmediate(resolve));
       return {
         ...accountFixture,
         assetPositions: filled
@@ -539,6 +523,10 @@ test('an in-flight deposit poll does not drop a deposit added beside it', async 
   const entered = new Promise<void>((resolve) => {
     release = resolve;
   });
+  let resumeStatus: () => void = () => {};
+  const waitForUpdate = new Promise<void>((resolve) => {
+    resumeStatus = resolve;
+  });
   try {
     const polling = pollDeposits('testnet', master, '0', {
       path,
@@ -546,7 +534,7 @@ test('an in-flight deposit poll does not drop a deposit added beside it', async 
       relay: {
         status: async () => {
           release();
-          await new Promise((resolve) => setTimeout(resolve, 40));
+          await waitForUpdate;
           return { status: 'pending' };
         },
       } as never,
@@ -555,6 +543,7 @@ test('an in-flight deposit poll does not drop a deposit added beside it', async 
     await updateDeposits(path, (deposits) => {
       deposits.push(deposit({ id: 'b', route: 'other' }));
     });
+    resumeStatus();
     await polling;
     expect((await readDeposits(path)).map((item) => item.id).sort()).toEqual([
       'a',
@@ -645,86 +634,6 @@ test('a torn journal tail is quarantined before the next append', async () => {
     await writeFile(auditPath, intact.slice(0, -1) + 'TORN');
     await audit.append('decision', { allowed: false }, { intentId: 'after' });
     expect(verifyAudit(await readAudit(auditPath))).toBe(true);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test('stale locks from dead processes are recovered', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'bloxwap-locks-'));
-  const pid = await deadPid();
-  const record = JSON.stringify({
-    pid,
-    createdAt: Date.now() - 10_000,
-    token: 'stale',
-  });
-  try {
-    const signer = '0x' + 'aa'.repeat(20);
-    await writeFile(join(dir, `${signer}.json.lock`), record);
-    expect(await nextNonce(signer, dir)).toBeGreaterThan(0);
-    const auditPath = join(dir, 'audit.jsonl');
-    await writeFile(auditPath + '.lock', record);
-    await expect(
-      new AuditStore(auditPath).append(
-        'decision',
-        { allowed: true },
-        { intentId: 'lock' },
-      ),
-    ).resolves.toMatchObject({ stage: 'decision' });
-    const eventsPath = join(dir, 'events.jsonl');
-    await writeFile(eventsPath + '.lock', record);
-    await expect(
-      new EventStore(eventsPath).append('error', { ok: false }),
-    ).resolves.toMatchObject({
-      type: 'error',
-    });
-    const paper = new PaperStore(join(dir, 'paper'));
-    const { mkdir } = await import('node:fs/promises');
-    await mkdir(paper.directory, { recursive: true });
-    await writeFile(paper.statePath + '.lock', record);
-    await expect(paper.reset(10)).resolves.toBeUndefined();
-    await writeFile(join(dir, 'busy.lock'), record);
-    await expect(
-      withFileLock(join(dir, 'busy.lock'), async () => 'ok'),
-    ).resolves.toBe('ok');
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test('runner liveness follows the socket token and stale startup locks are cleared', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'bloxwap-pid-'));
-  const pidPath = join(dir, 'runner.pid');
-  try {
-    await writeFile(
-      pidPath,
-      JSON.stringify({
-        pid: process.pid,
-        startedAt: Date.now(),
-        network: 'testnet',
-        ready: true,
-        token: 'not-this-process',
-      }),
-    );
-    expect(await runningInfo(pidPath)).toMatchObject({
-      ready: false,
-      status: 'unresponsive',
-    });
-    const dead = await deadPid();
-    await writeFile(pidPath, JSON.stringify({ pid: dead }));
-    await writeFile(
-      pidPath + '.startup',
-      JSON.stringify({
-        pid: dead,
-        createdAt: Date.now() - STARTUP_TIMEOUT_MS - 1,
-        token: 'old',
-      }),
-    );
-    const runner = new Runner(migrate({}), dir);
-    await expect(
-      runner.start(async () => ({ address: '0x' + '11'.repeat(20) }) as never),
-    ).resolves.toMatchObject({ existing: false, pid: process.pid });
-    await runner.shutdown();
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -783,7 +783,15 @@ describe('commands/events.ts', () => {
       // Paper follow with --all-scopes (hits paper && !input.allScopes false branch)
       {
         const sig = captureSignalStop();
-        const timer = setTimeout(() => sig.stop(), 40);
+        const origSetTimeout = globalThis.setTimeout;
+        const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+          fn: (...args: unknown[]) => void,
+          ms?: number,
+          ...args: unknown[]
+        ) => {
+          if (ms === 250) queueMicrotask(() => sig.stop());
+          return origSetTimeout(fn, ms, ...args);
+        }) as typeof globalThis.setTimeout);
         try {
           const res = await dispatch([
             'events',
@@ -795,7 +803,7 @@ describe('commands/events.ts', () => {
           ]);
           expect(res.body).toMatchObject({ ok: true, data: null });
         } finally {
-          clearTimeout(timer);
+          timeoutSpy.mockRestore();
           sig.restore();
         }
       }
@@ -824,12 +832,12 @@ describe('commands/events.ts', () => {
             pollSleeps++;
             if (pollSleeps === 1) {
               // Iteration 1 finished (fingerprint miss + event written); trigger iteration 2 quickly
-              return origSetTimeout(fn, 10, ...args);
+              return origSetTimeout(fn, 0, ...args);
             }
             if (pollSleeps === 2) {
               // Iteration 2 finished (cached fingerprint hit); remove state.json before iteration 3
               rmSync(paperStatePath, { force: true });
-              return origSetTimeout(fn, 10, ...args);
+              return origSetTimeout(fn, 0, ...args);
             }
             // Iteration 3 finished (missing state.json catch ran); abort cleanly during sleep
             queueMicrotask(() => sig.stop());
@@ -936,12 +944,20 @@ describe('commands/logs.ts', () => {
       await rm(paperLogs, { recursive: true, force: true });
       {
         const sig = captureSignalStop();
-        const timer = setTimeout(() => sig.stop(), 40);
+        const origSetTimeout = globalThis.setTimeout;
+        const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+          fn: (...args: unknown[]) => void,
+          ms?: number,
+          ...args: unknown[]
+        ) => {
+          if (ms === 250) queueMicrotask(() => sig.stop());
+          return origSetTimeout(fn, ms, ...args);
+        }) as typeof globalThis.setTimeout);
         try {
           const res = await dispatch(['logs', '--paper', '--follow']);
           expect(res.body).toMatchObject({ ok: true, data: { lines: 0 } });
         } finally {
-          clearTimeout(timer);
+          timeoutSpy.mockRestore();
           sig.restore();
         }
       }

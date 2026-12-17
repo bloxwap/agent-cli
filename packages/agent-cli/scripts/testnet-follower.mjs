@@ -19,6 +19,10 @@ export function startEventFollower({
   let closed = false;
   let failure;
   let stopPromise;
+  let resolveExited;
+  const exited = new Promise((resolve) => {
+    resolveExited = resolve;
+  });
   const close = new Promise((resolve) => {
     child.on('error', () => {
       failure = 'Event follower could not start';
@@ -26,6 +30,7 @@ export function startEventFollower({
     child.once('exit', (code, signal) => {
       if (!stopping || (code !== 0 && signal !== 'SIGTERM'))
         failure ??= 'Event follower terminated unexpectedly';
+      resolveExited();
     });
     child.once('close', () => {
       closed = true;
@@ -87,6 +92,7 @@ export function startEventFollower({
     get text() {
       return text;
     },
+    exited,
     stop() {
       return (stopPromise ??= finish());
     },

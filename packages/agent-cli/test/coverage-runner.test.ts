@@ -167,14 +167,26 @@ describe('runner/events coverage', () => {
     ).rejects.toThrow();
 
     // Default options (no path, no types, no since, no interval) + abort during sleep
-    const defaultAbort = new AbortController();
-    const defaultPromise = followEvents({
-      signal: defaultAbort.signal,
-      write: () => {},
-    });
-    await new Promise((r) => setTimeout(r, 15));
-    defaultAbort.abort();
-    await defaultPromise;
+    {
+      const defaultAbort = new AbortController();
+      const origSetTimeout = globalThis.setTimeout;
+      const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        fn: (...args: unknown[]) => void,
+        ms?: number,
+        ...args: unknown[]
+      ) => {
+        if (ms === 250) queueMicrotask(() => defaultAbort.abort());
+        return origSetTimeout(fn, ms, ...args);
+      }) as typeof globalThis.setTimeout);
+      try {
+        await followEvents({
+          signal: defaultAbort.signal,
+          write: () => {},
+        });
+      } finally {
+        timeoutSpy.mockRestore();
+      }
+    }
 
     // Abort inside write callback hits `if (options.signal?.aborted) break;`
     const abortInWritePath = join(dir, 'abort-write.jsonl');
@@ -203,13 +215,15 @@ describe('runner/events coverage', () => {
     const received: RunnerEvent[] = [];
     let currentScope = 'scope-a';
     let polls = 0;
+    const pollWaiters: (() => void)[] = [];
 
     const follower = followEvents({
       path,
-      interval: 10,
+      interval: 1,
       signal: ac.signal,
       scope: async () => {
         polls++;
+        while (pollWaiters.length) pollWaiters.shift()!();
         return currentScope;
       },
       write: (ev) => received.push(ev),
@@ -217,7 +231,9 @@ describe('runner/events coverage', () => {
 
     const waitPolls = async (delta: number) => {
       const target = polls + delta;
-      while (polls < target) await new Promise((r) => setTimeout(r, 8));
+      while (polls < target) {
+        await new Promise<void>((r) => pollWaiters.push(r));
+      }
     };
 
     // Poll 1+: file does not exist yet (ENOENT -> info is null)
@@ -278,22 +294,47 @@ describe('runner/events coverage', () => {
     const ac = new AbortController();
     const received: RunnerEvent[] = [];
     let polls = 0;
+    const pollWaiters: (() => void)[] = [];
+    let gotTwo!: () => void;
+    const receivedTwo = new Promise<void>((r) => (gotTwo = r));
+    let pauseNextScope = false;
+    let enteredPausedScope: (() => void) | undefined;
+    let releasePausedScope: (() => void) | undefined;
+    const waitPoll = async (target: number) => {
+      while (polls < target) {
+        await new Promise<void>((r) => pollWaiters.push(r));
+      }
+    };
     const follower = followEvents({
       path,
-      interval: 10,
+      interval: 1,
       signal: ac.signal,
       scope: async () => {
         polls++;
+        while (pollWaiters.length) pollWaiters.shift()!();
+        if (pauseNextScope) {
+          pauseNextScope = false;
+          const gate = new Promise<void>((r) => (releasePausedScope = r));
+          enteredPausedScope?.();
+          await gate;
+        }
         return undefined as unknown as string;
       },
-      write: (ev) => received.push(ev),
+      write: (ev) => {
+        received.push(ev);
+        if (received.length >= 2) gotTwo();
+      },
     });
 
-    while (received.length < 2) await new Promise((r) => setTimeout(r, 8));
+    await receivedTwo;
 
-    // Append one more event so info.size > lastSize and info.size >= offset,
-    // then hold the file lock while follower calls stat(path) and enters readEventsFrom,
-    // and truncate the file to 0 before releasing the lock!
+    // Pause followEvents right before stat(path), append while holding the lock,
+    // then release it so stat(path) sees the larger size and blocks on withFileLock
+    // before we truncate the file to 0.
+    const paused = new Promise<void>((r) => (enteredPausedScope = r));
+    pauseNextScope = true;
+    await paused;
+    const pollsBeforeRelease = polls;
     await withFileLock(path + '.lock', async () => {
       await appendFile(
         path,
@@ -306,14 +347,13 @@ describe('runner/events coverage', () => {
           paper: false,
         }) + '\n',
       );
-      const startPolls = polls;
-      while (polls < startPolls + 1) await new Promise((r) => setTimeout(r, 8));
+      releasePausedScope!();
       // Give followEvents a moment to call stat(path) and wait on withFileLock
-      await new Promise((r) => setTimeout(r, 20));
+      await new Promise((r) => setTimeout(r, 5));
       await truncate(path, 0);
     });
 
-    await new Promise((r) => setTimeout(r, 30));
+    await waitPoll(pollsBeforeRelease + 1);
     ac.abort();
     await follower;
   });
@@ -663,13 +703,18 @@ describe('runner/lifecycle coverage', () => {
       throw new Error('sig cleanup fail');
     });
     r5.signals();
+    let stderrLogged!: () => void;
+    const logged = new Promise<void>((r) => (stderrLogged = r));
     const stderrSpy = vi
       .spyOn(process.stderr, 'write')
-      .mockImplementation(() => true);
+      .mockImplementation((chunk) => {
+        if (String(chunk).includes('Runner cleanup failed')) stderrLogged();
+        return true;
+      });
     const prevExitCode = process.exitCode;
     try {
       process.emit('SIGINT');
-      await new Promise((r) => setTimeout(r, 30));
+      await logged;
       expect(stderrSpy).toHaveBeenCalledWith(
         expect.stringContaining('Runner cleanup failed'),
       );
@@ -860,31 +905,41 @@ describe('runner/rpc coverage', () => {
     });
     const pStop = socketPath(dirStop);
     const req1 = rpcCall('status', {}, pStop);
-    await started;
-    // Queue a second request behind req1 via raw socket (stopping error responds with id: null)
-    const req2Raw = new Promise<string>((resolve, reject) => {
-      const s = createConnection(pStop);
-      let buf = '';
-      s.setEncoding('utf8');
-      s.once('connect', () =>
-        s.write(
-          JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'status', params: {} }) +
-            '\n',
-        ),
-      );
-      s.on('data', (chunk) => {
-        buf += chunk;
-        if (buf.includes('\n')) {
-          s.end();
-          resolve(buf);
-        }
-      });
-      s.on('error', reject);
-    });
-    await new Promise((r) => setTimeout(r, 20));
-    // Initiate shutdown -> sets stopping = true while req1 is running and req2 is queued
-    const shuttingDown = rStop.shutdown();
+    let shuttingDown: Promise<void> | undefined;
     try {
+      await Promise.race([
+        started,
+        req1.then(() => {
+          throw new Error('returned early');
+        }),
+      ]);
+      // Queue a second request behind req1 via raw socket (stopping error responds with id: null)
+      let req2Sent!: () => void;
+      const req2Written = new Promise<void>((r) => (req2Sent = r));
+      const req2Raw = new Promise<string>((resolve, reject) => {
+        const s = createConnection(pStop);
+        let buf = '';
+        s.setEncoding('utf8');
+        s.once('connect', () => {
+          s.write(
+            JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'status', params: {} }) +
+              '\n',
+            () => req2Sent(),
+          );
+        });
+        s.on('data', (chunk) => {
+          buf += chunk;
+          if (buf.includes('\n')) {
+            s.end();
+            resolve(buf);
+          }
+        });
+        s.on('error', reject);
+      });
+      await Promise.race([req2Written, req2Raw]);
+      await new Promise((r) => setTimeout(r, 5));
+      // Initiate shutdown -> sets stopping = true while req1 is running and req2 is queued
+      shuttingDown = rStop.shutdown();
       // Connect a new client while stopping === true -> server destroys socket immediately
       await new Promise<void>((resolve) => {
         const s = createConnection(pStop);
@@ -898,7 +953,8 @@ describe('runner/rpc coverage', () => {
       );
     } finally {
       release();
-      await shuttingDown;
+      await req1.catch(() => {});
+      await (shuttingDown ?? rStop.shutdown());
     }
 
     // 2. Oversized responses & errors + receipt persistence failure + destroyed sockets
@@ -962,17 +1018,17 @@ describe('runner/rpc coverage', () => {
 
       // Destroyed socket during oversized mutation response -> !socket.destroyed false at L273
       mode = 'mutation-big-destroyed';
-      const timedOut1 = rpcCall('cancel', {}, pBig, 25);
+      const timedOut1 = rpcCall('cancel', {}, pBig, 10);
       await expect(timedOut1).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
       releaseSlow?.();
-      await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, 5));
 
       // Destroyed socket during error -> !socket.destroyed false at L331
       mode = 'err-destroyed';
-      const timedOut2 = rpcCall('status', {}, pBig, 25);
+      const timedOut2 = rpcCall('status', {}, pBig, 10);
       await expect(timedOut2).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
       releaseSlow?.();
-      await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, 5));
 
       // Replace `results` directory with a regular file so atomicWrite fails!
       const resultsPath = join(dirBig, 'results');
@@ -1015,7 +1071,7 @@ describe('runner/rpc coverage', () => {
           const full =
             JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: 1 } }) + '\n';
           socket.write(full.slice(0, 10));
-          setTimeout(() => socket.write(full.slice(10)), 10);
+          setImmediate(() => socket.write(full.slice(10)));
         } else if (behavior === 'bad-id') {
           socket.write(
             JSON.stringify({ jsonrpc: '2.0', id: 999, result: {} }) + '\n',
