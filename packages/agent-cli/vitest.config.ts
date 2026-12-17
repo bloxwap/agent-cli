@@ -3,11 +3,12 @@ import { defineConfig } from 'vitest/config';
 const durabilityTests = [
   'test/invariant-files.test.ts',
   'test/invariant-lock-regressions.test.ts',
+  'test/coverage-core-a-lock.test.ts',
+  'test/coverage-core-a.test.ts',
 ];
 
 export default defineConfig({
   test: {
-    maxWorkers: 8,
     testTimeout: 15_000,
     coverage: {
       provider: 'v8',
@@ -24,7 +25,7 @@ export default defineConfig({
       {
         test: {
           name: 'durability',
-          // Durability regressions use real fsync (2 files -> at most 2 writers).
+          // Durability and lock tests use real fsync and real bakery file-locks.
           include: durabilityTests,
           setupFiles: ['test/setup.ts'],
         },
@@ -33,11 +34,7 @@ export default defineConfig({
         test: {
           name: 'unit',
           setupFiles: ['test/setup.ts', 'test/setup-nosync.ts'],
-          exclude: [
-            'test/*.integration.test.ts',
-            ...durabilityTests,
-            'node_modules/**',
-          ],
+          exclude: [...durabilityTests, 'node_modules/**'],
         },
       },
     ],

@@ -1,14 +1,13 @@
 import Link from 'next/link';
 import { ArrowRight } from 'lucide-react';
-import { HomeLayout } from 'fumadocs-ui/layouts/home';
-import { baseOptions } from '@/lib/layout.shared';
+import { HomeLayout } from '@/components/home-layout';
 import { InstallCommand } from '@/components/install-command';
 import { SiteFooter } from '@/components/site-footer';
 import { HeroCode } from '@/components/hero-code';
 
 export default function Home() {
-  return <HomeLayout {...baseOptions()}>
-    <main className="home">
+  return <HomeLayout>
+    <main id="main-content" className="home" tabIndex={-1}>
       <section className="hero">
         <div className="hero-copy">
           <p className="eyebrow"><span className="status-dot" /> HYPERLIQUID · AGENT CLI</p>

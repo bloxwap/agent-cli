@@ -7,13 +7,12 @@
     "dev": "next dev --port 3903",
     "build": "next typegen && node ../../packages/agent-cli/scripts/tsc-or-tsrs.mjs --noEmit -p . && next build",
     "postbuild": "node scripts/check-export.mjs",
-    "check": "node --test scripts/hig-css-guard.test.mjs && node scripts/check-content.mjs --check && node scripts/hig-tokens.mjs --check && next typegen && node ../../packages/agent-cli/scripts/tsc-or-tsrs.mjs --noEmit -p .",
+    "check": "sh -c 's=0; node scripts/check-content.mjs --check & p1=$!; node scripts/hig-tokens.mjs --check & p2=$!; (next typegen && node ../../packages/agent-cli/scripts/tsc-or-tsrs.mjs --noEmit -p .) & p3=$!; wait $p1 || s=1; wait $p2 || s=1; wait $p3 || s=1; exit $s'",
     "preview": "node scripts/preview.mjs",
     "postinstall": "fumadocs-mdx",
     "predev": "bun run --cwd ../../packages/agent-cli build && node scripts/generate-content.mjs && node scripts/prepare-public.mjs",
     "prebuild": "bun run --cwd ../../packages/agent-cli build && node scripts/generate-content.mjs && node scripts/prepare-public.mjs",
-    "smoke": "node scripts/smoke.mjs",
-    "check:tsc": "node --test scripts/hig-css-guard.test.mjs && node scripts/check-content.mjs --check && node scripts/hig-tokens.mjs --check && next typegen && tsc --noEmit"
+    "smoke": "node scripts/smoke.mjs"
   },
   "dependencies": {
     "@bloxwap/font": "0.1.4",

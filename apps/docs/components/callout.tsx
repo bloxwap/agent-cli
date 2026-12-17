@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { Callout as HIGCallout } from '@bloxwap/hig/react/status';
 
-const severities = { info: 'note', idea: 'tip', warn: 'warning', warning: 'warning', error: 'error', success: 'success' } as const;
+const severities = { info: 'note', note: 'note', idea: 'tip', warn: 'warning', warning: 'warning', error: 'error', success: 'success' } as const;
 const titles = { note: 'Note', tip: 'Tip', warning: 'Important', error: 'Error', success: 'Success' } as const;
 
 /** Fumadocs' MDX `<Callout type title>` API, rendered with the HIG callout (note/tip severities, inline-node titles). Static docs content is not a live region. */

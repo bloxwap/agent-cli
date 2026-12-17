@@ -25,15 +25,22 @@ test('a busy runner answers ping independently of queued work', async () => {
   });
   await runner.markReady();
   const busy = rpcCall('status', {}, socketPath(dir));
-  await started;
   try {
+    await Promise.race([
+      started,
+      busy.then(() => {
+        throw new Error('returned early');
+      }),
+    ]);
     expect(await runningInfo(join(dir, 'runner.pid'))).toMatchObject({
       ready: true,
       token: runner.info.token,
     });
-  } finally {
     release();
     await busy;
+  } finally {
+    release();
+    await busy.catch(() => {});
     await runner.shutdown();
   }
 });
@@ -126,9 +133,15 @@ test('RPC bounds queued work and remains responsive to health checks', async () 
     return {};
   });
   const socket = createConnection(socketPath(dir));
-  socket.on('error', () => {});
   try {
-    await new Promise<void>((resolve) => socket.once('connect', resolve));
+    await new Promise<void>((resolve, reject) => {
+      socket.once('connect', () => {
+        socket.off('error', reject);
+        socket.on('error', () => {});
+        resolve();
+      });
+      socket.once('error', reject);
+    });
     socket.write(
       JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'status', params: {} }) +
         '\n',

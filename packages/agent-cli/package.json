@@ -19,14 +19,14 @@
     "lint": "oxlint .",
     "typecheck": "node scripts/tsc-or-tsrs.mjs --noEmit",
     "test": "vitest run",
+    "test:e2e-harness": "vitest run test/e2e-*.test.js test/testnet-*.test.js",
     "coverage": "vitest run --coverage",
     "bench": "bun bench/run.mjs",
     "test:e2e": "node scripts/e2e-testnet.mjs",
     "test:package": "node scripts/package-smoke.mjs",
     "build:binaries": "node scripts/generate-skill.mjs && node scripts/build-binaries.mjs",
     "skill:sync-version": "node scripts/sync-skill-version.mjs",
-    "skill:generate": "node scripts/generate-skill.mjs",
-    "typecheck:tsc": "tsc --noEmit"
+    "skill:generate": "node scripts/generate-skill.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.5",

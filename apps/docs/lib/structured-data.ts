@@ -6,8 +6,7 @@ export const organization = {
   url: 'https://bloxwap.com',
   email: 'support@bloxwap.com',
   sameAs: ['https://x.com/bloxwap', 'https://github.com/bloxwap', 'https://discord.com/invite/cEfkcg6JHT', 'https://bloxwap.com', 'https://bloxwap.pro'],
-  about: `${siteUrl}/about/`,
-  contact: `${siteUrl}/contact/`,
+  hub: `${siteUrl}/`,
   privacy: `${siteUrl}/privacy/`,
 };
 

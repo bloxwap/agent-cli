@@ -3,7 +3,7 @@ import { basePath, siteUrl } from './site';
 
 export const socialImageSize = { width: 1200, height: 630 };
 export const homeSocial = {
-  title: 'Trading tools for your agent.',
+  title: 'Bloxwap Agent CLI',
   description: 'Hyperliquid trading with JSON commands, bring-your-own agent wallets, Relay funding, and a persistent signing runner.',
 };
 
@@ -24,15 +24,21 @@ export function socialMetadata({ title, description, path, imagePath }: {
   imagePath: string;
 }): Pick<Metadata, 'openGraph' | 'twitter' | 'alternates'> {
   const absolute = (pathname: string) => new URL(`${basePath}${pathname}`, siteUrl).href;
-  const image = { url: absolute(imagePath), ...socialImageSize, alt: `@bloxwap/agent-cli — ${title}` };
-  const socialTitle = `${title} · @bloxwap/agent-cli`;
+  const socialTitle = path === '/'
+    ? 'Bloxwap Agent CLI — Hyperliquid trading for agents'
+    : `${title} · Bloxwap Agent CLI`;
+  const image = {
+    url: absolute(imagePath),
+    ...socialImageSize,
+    alt: path === '/' ? socialTitle : `Bloxwap Agent CLI — ${title}`,
+  };
   return {
     alternates: { canonical: absolute(path) },
     openGraph: {
-      type: 'website', locale: 'en_US', siteName: '@bloxwap/agent-cli',
+      type: 'website', locale: 'en_US', siteName: 'Bloxwap Agent CLI',
       title: socialTitle, description, url: absolute(path),
       images: [{ ...image, type: 'image/png' }],
     },
-    twitter: { card: 'summary_large_image', title: socialTitle, description, images: [image] },
+    twitter: { card: 'summary_large_image', site: '@bloxwap', title: socialTitle, description, images: [image] },
   };
 }

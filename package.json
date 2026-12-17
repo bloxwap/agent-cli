@@ -11,6 +11,8 @@
     "lint": "bun run --cwd packages/agent-cli lint",
     "typecheck": "bun run --cwd packages/agent-cli typecheck",
     "test": "bun run --cwd packages/agent-cli test",
+    "test:e2e-harness": "bun run --cwd packages/agent-cli test:e2e-harness",
+    "check": "bun run build && sh -c 's=0; bun run lint & p1=$!; bun run typecheck & p2=$!; bun run test & p3=$!; wait $p1 || s=1; wait $p2 || s=1; wait $p3 || s=1; exit $s'",
     "coverage": "bun run --cwd packages/agent-cli coverage",
     "bench": "bun run --cwd packages/agent-cli bench",
     "docs:generate": "bun run build && node apps/docs/scripts/generate-content.mjs",
@@ -18,16 +20,13 @@
     "test:package": "bun run --cwd packages/agent-cli test:package",
     "build:binaries": "bun run --cwd packages/agent-cli build:binaries",
     "changeset": "changeset",
-    "version:packages": "changeset version && bun run --cwd packages/agent-cli skill:sync-version && bun run --cwd packages/agent-cli skill:generate && node packages/agent-cli/scripts/sync-lock-version.mjs && bun install --lockfile-only",
-    "version:candidate": "bun run version:packages && bun run docs:generate && bun run lint && bun run typecheck && bun run test && bun run docs:check",
-    "pack:cli": "npm pack --workspace @bloxwap/agent-cli --pack-destination packages/agent-cli",
+    "version:packages": "changeset version && bun run --cwd packages/agent-cli skill:sync-version && bun run --cwd packages/agent-cli skill:generate && bun install --lockfile-only",
+    "version:candidate": "bun run version:packages && bun run docs:generate && sh -c 's=0; bun run lint & p1=$!; bun run typecheck & p2=$!; bun run test & p3=$!; bun run docs:check & p4=$!; wait $p1 || s=1; wait $p2 || s=1; wait $p3 || s=1; wait $p4 || s=1; exit $s'",
     "docs:dev": "bun run --cwd apps/docs dev",
     "docs:build": "bun run --cwd apps/docs build",
     "docs:check": "bun run --cwd apps/docs check",
     "docs:preview": "bun run --cwd apps/docs preview",
-    "docs:smoke": "bun run --cwd apps/docs smoke",
-    "typecheck:tsc": "bun run --cwd packages/agent-cli typecheck:tsc",
-    "docs:check:tsc": "bun run --cwd apps/docs check:tsc"
+    "docs:smoke": "bun run --cwd apps/docs smoke"
   },
   "engines": {
     "node": ">=24"

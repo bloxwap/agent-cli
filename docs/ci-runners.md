@@ -21,20 +21,29 @@ group `JWS` is empty, and jobs aimed at it queue forever.
 [npm trusted publishing does not support self-hosted runners](https://docs.npmjs.com/trusted-publishers/),
 so only the release `publish` job runs on `ubuntu-24.04`, in the `npm-release`
 environment with `id-token: write`. It publishes the tarball that was tested on
-the minis with `--provenance`, using OIDC trusted publishing (npm 11.6.1) with
-no dependency caches. The hosted job checks out only the package manifest and
-publication scripts, sets up Node/npm, downloads the npm artifact, and publishes
-it. It retains the registry integrity check that makes retrying an already
-published identical tarball safe. It does not install project dependencies or
-Bun, download native binaries, run smoke tests, or create the GitHub release.
+the minis with `--provenance`, using OIDC trusted publishing via Node 24's
+bundled npm (`>= 11.5.1`; no ad-hoc `npm@11.6.1` bootstrap install) with no
+dependency caches. The hosted job checks out only the package manifest and
+publication scripts, sets up Node 24, downloads the ~132 kB `npm-package`
+artifact, and publishes it. It retains the registry integrity check that makes
+retrying an already published identical tarball safe. It does not install
+project dependencies or Bun, download native binaries, run smoke tests, or
+create the GitHub release.
 
-Candidate validation and the final ancestry check run in the self-hosted `build`
-job. After npm publishing succeeds, the self-hosted `release` job downloads the
-artifacts, generates checksums, verifies registry integrity and public npm/Bun
-installs, and creates the GitHub release. A failed or skipped publish prevents
-that job from running; a failed verification prevents the GitHub release.
-Only the hosted job has npm credentials/OIDC, and only the final self-hosted job
-has permission to write the GitHub release.
+Candidate validation (`verify-release.mjs`, single build, parallel `lint` /
+`typecheck` / `test`, and offline tarball/CLI verification) runs in the
+self-hosted `build` job in parallel with the org `security` release scan,
+uploading only the ~132 kB `npm-package` artifact so npm publishing completes in
+under two minutes. After npm publishing succeeds, the self-hosted `release` job
+downloads only `npm-package` (eliminating the ~400 MB native-binary Actions
+Artifact upload/download round-trip), builds the four standalone Bun binaries
+(`build:binaries`) and runs parallel macOS native smokes (`darwin-arm64` and
+Rosetta `darwin-x64`) in parallel with `verify-publication.mjs`, generates
+`SHA256SUMS` (`release-checksums.mjs`), and uploads the assets once directly to
+the GitHub release. A failed or skipped publish prevents that job from running;
+a failed verification prevents the GitHub release. Only the hosted job has npm
+credentials/OIDC, and only the final self-hosted job has permission to write the
+GitHub release.
 
 Keep the npm Trusted Publisher for `@bloxwap/agent-cli` bound to
 `bloxwap/agent-cli`, workflow `release.yml`, environment `npm-release`.
@@ -61,15 +70,15 @@ Install these on the runner account. Workflows never use `sudo` or `apt`.
 | Tool | Why |
 | --- | --- |
 | macOS on Apple silicon | Native `darwin-arm64` builds and tests |
-| Rosetta 2 | `darwin-x64` binary smokes (`arch -x86_64`) and optional `linux/amd64` containers |
+| Rosetta 2 | `darwin-x64` binary smokes (`arch -x86_64`) in post-publish `release` |
 | GitHub Actions runner | Must stay logged in as a user that can run Colima and Docker without privilege escalation |
 | Xcode Command Line Tools | `git`, `clang`, `tar`, `unzip`, `curl` |
 | Homebrew + `gnu-tar` | `actions/upload-pages-artifact` needs `gtar` (`brew install gnu-tar`) |
 | `gh` | Optional local debugging; already on the minis |
 | `gnupg` | Already on the minis |
-| Colima + Docker CLI | Linux containers for binary and install smokes and the `typecheck-linux` job |
+| Colima + Docker CLI | Isolated `linux/arm64` container for the `e2e.yml` testnet lifecycle job |
 | Node.js 24 | Workflows also pin Node with `actions/setup-node` |
-| Bun 1.3.10 | Native compiles and package smokes; workflows also pin Bun with `oven-sh/setup-bun` |
+| Bun 1.4.4 | Native compiles, installs, and CI checks; workflows pin Bun with `oven-sh/setup-bun` |
 
 `actions/setup-python` cannot install on these minis (`/Users/runner` is not
 writable). This repository does not need Python; if a job ever does, use
@@ -100,25 +109,26 @@ softwareupdate --install-rosetta --agree-to-license
 
 ## Container images
 
-Jobs pull these images on demand. Pre-pull them to avoid Docker Hub rate limits:
+The isolated `e2e.yml` testnet workflow pulls this image on demand. Pre-pull it
+to avoid Docker Hub rate limits:
 
 ```sh
-docker pull --platform linux/amd64 debian:bookworm-slim
-docker pull --platform linux/arm64 debian:bookworm-slim
-docker pull --platform linux/amd64 node:22.12.0-bookworm
-docker pull --platform linux/amd64 node:24-bookworm
 docker pull --platform linux/arm64 node:24-bookworm
 ```
 
-`debian:bookworm-slim` runs the compiled Linux CLI (glibc). The Node bookworm
-images run the Linux install smoke for Node 22.12 and 24.
+`node:24-bookworm` (`linux/arm64`) runs the isolated testnet lifecycle harness.
+The retired `install.yml` and `ci.yml` `typecheck-linux` Linux container jobs
+and their `linux/amd64` images are no longer required in CI.
 
 ## Playwright
 
-Docs CI installs Chromium with `npx playwright install chromium`. Do **not**
-pass `--with-deps`: that path tries to install apt packages. Keep a current
-Playwright Chromium build in the runner user cache, or let the workflow download
-it.
+`docs.yml` verifies static exports on every PR and deploy via `docs:build`
+(`postbuild` `check-export.mjs`) plus parallel content and HIG token checks.
+Playwright browser smoke (`docs:smoke`) is opt-in via manual `workflow_dispatch`
+(`smoke: true`) and installs Chromium with `bun x playwright install chromium`.
+Do **not** pass `--with-deps`: that path tries to install apt packages. Keep a
+current Playwright Chromium build in the runner user cache, or let the manual
+workflow download it.
 
 ## Temporary files
 
@@ -141,18 +151,24 @@ The runner needs outbound access to:
 
 ## How jobs use the Mac mini
 
-- **CI / version / docs deploy** run natively on darwin-arm64. **npm publish**
-  runs on GitHub-hosted Ubuntu with OIDC trusted publishing and provenance
-  (see above).
-- **Release** cross-compiles `linux-x64`, `linux-arm64`, `darwin-x64`, and
-  `darwin-arm64` with Bun on the Mac. Linux binaries are smoke-tested in
-  `linux/amd64` and `linux/arm64` containers. The `darwin-x64` binary is
-  smoke-tested under Rosetta.
-- **Install smoke** still covers macOS and Linux × Node 22.12 and 24. Linux
-  cases pack on the Mac, then install inside a `linux/amd64` Node container.
-- **Docs smoke** uses Playwright Chromium already installed for macOS.
-- **Testnet lifecycle** runs in a fresh `linux/arm64` Node 24 container so repeated
-  jobs cannot reuse wallet state on the persistent runner.
+- **CI (`ci.yml`) & docs deploy (`docs.yml`)** run natively on `darwin-arm64`.
+  `ci.yml` runs a single `check` job with inline `dorny/paths-filter` (so
+  doc-only PRs exit green in ~2s), one build, and parallel `lint`, `typecheck`,
+  `test`, and offline tarball/CLI smoke checks (replacing the deleted
+  `install.yml`, `version.yml`, and `typecheck-linux` jobs). **npm publish**
+  runs on GitHub-hosted `ubuntu-24.04` with OIDC trusted publishing and
+  provenance using Node 24's bundled npm (see above).
+- **Release (`release.yml`)** runs `security` and `build` in parallel, publishes
+  the ~132 kB tarball to npm on `ubuntu-24.04`, and then cross-compiles
+  `linux-x64`, `linux-arm64`, `darwin-x64`, and `darwin-arm64` directly inside
+  the post-publish `release` job in parallel with `verify-publication.mjs`
+  (eliminating the ~400 MB Actions Artifact round-trip). `darwin-arm64` and
+  Rosetta `darwin-x64` binaries are smoke-tested in parallel before uploading
+  the checksummed assets once to GitHub Releases.
+- **Docs smoke** is optional via manual `workflow_dispatch` (`smoke: true`)
+  using Playwright Chromium for macOS.
+- **Testnet lifecycle (`e2e.yml`)** runs in a fresh `linux/arm64` Node 24
+  container so repeated jobs cannot reuse wallet state on the persistent runner.
 
 CI helper scripts live in `.github/scripts/` and are POSIX `/bin/sh` (BSD
 userland). They must stay free of GNU-only flags, `apt`, and `sudo`.

@@ -59,10 +59,10 @@ await Promise.all(files.map(async (file) => {
     const imagePath = route === '/' ? '/og/home.png' : route === '/docs/' ? '/og/docs/index.png' : `/og${route.slice(0, -1)}.png`;
     const absolute = (path) => new URL(`${basePath}${path}`, siteUrl).href;
     for (const [key, expected] of Object.entries({
-      'og:type': 'website', 'og:site_name': '@bloxwap/agent-cli', 'og:url': absolute(route),
+      'og:type': 'website', 'og:site_name': 'Bloxwap Agent CLI', 'og:url': absolute(route),
       'og:image': absolute(imagePath), 'og:image:type': 'image/png',
       'og:image:width': '1200', 'og:image:height': '630',
-      'twitter:card': 'summary_large_image', 'twitter:image': absolute(imagePath),
+      'twitter:card': 'summary_large_image', 'twitter:site': '@bloxwap', 'twitter:image': absolute(imagePath),
     })) {
       if (meta.get(key) !== expected) failures.push(`${name}: expected ${key} = ${expected}, got ${meta.get(key)}`);
     }
@@ -88,7 +88,13 @@ await Promise.all(files.map(async (file) => {
       if (!html.includes(`href="${target}"`)) failures.push(`404.html: missing link to ${target}`);
     }
     if (!html.includes('type="text/markdown"')) failures.push('404.html: missing rel="alternate" text/markdown link');
+    if (!/<title>Page not found\b/.test(html)) failures.push('404.html: missing page-specific title');
+    if (!/requested documentation page does not exist/i.test(html)) failures.push('404.html: missing page-specific description');
+    if (html.includes('rel="canonical"') || /<meta property="og:/.test(html)) failures.push('404.html: must not inherit home canonical/social metadata');
   }
+  const mainCount = (html.match(/<main\b/g) ?? []).length;
+  if (mainCount !== 1) failures.push(`${name}: expected one main landmark, found ${mainCount}`);
+  if (!html.includes('href="#main-content"') || !html.includes('id="main-content"')) failures.push(`${name}: missing skip link or main target`);
   for (const match of html.matchAll(/<(?:a|link|script|img|iframe)\b[^>]*?\b(?:href|src)="([^"]+)"/g)) {
     const href = match[1].replaceAll('&amp;', '&');
     if (/^(?:[a-z]+:|\/\/|#)/i.test(href)) continue;
