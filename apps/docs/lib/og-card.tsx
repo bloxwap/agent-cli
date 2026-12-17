@@ -33,7 +33,7 @@ export async function renderSocialCard(options: {
   const [bold, black, image] = await assets;
   const title = clamp(options.title, 66);
   const split = title.indexOf(' for ');
-  const accent = '#b390ff';
+  const accent = '#ffbb32';
   const longest = Math.max(...title.split(/\s+/).map((word) => word.length));
   const size = Math.min(
     title.length <= 14 ? 108 : title.length <= 33 ? 81 : title.length <= 46 ? 68 : 57,
