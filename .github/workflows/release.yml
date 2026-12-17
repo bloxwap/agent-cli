@@ -3,14 +3,15 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
-permissions: {}
+permissions:
+  contents: read
 concurrency:
   group: agent-cli-release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   security:
-    # Release scan, parallel with build.
-    uses: bloxwap/.github/.github/workflows/security-scan.yml@2a70724cd0d803abef5f5a7c64c46065f4fda19b # v1.1.0
+    # Release scan, parallel with build and macOS smoke.
+    uses: bloxwap/.github/.github/workflows/security-scan.yml@c5218cfdc6193c34372bf94d48c9a89c0e75c9c9 # v1.2.0
     permissions:
       contents: read
     with:
@@ -21,15 +22,15 @@ jobs:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_SECURITY_WEBHOOK_URL }}
 
   build:
+    # Free GitHub-hosted ubuntu-24.04 cross-compiles all 4 targets via Bun, runs native
+    # Linux x64 smoke without Colima/Docker, and uploads release artifacts at 1 Gbps.
     name: Candidate
-    runs-on: [self-hosted, macOS, ARM64]
-    timeout-minutes: 10
-    permissions:
-      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '1' }}
+          fetch-depth: 0
           persist-credentials: false
       # Do not restore dependency caches in release jobs (cache poisoning).
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -42,82 +43,93 @@ jobs:
           no-cache: true
       - name: Verify version, skill, release notes and tagged main ancestry
         run: node packages/agent-cli/scripts/verify-release.mjs
-      - name: Install and build
+      - run: bun install --frozen-lockfile
+      - run: npm run build
+      - name: Run lint, typecheck, tests, package smoke, and binary cross-compile in parallel
+        env:
+          BLOXWAP_SMOKE_BUN: '1'
         run: |
-          bun install --frozen-lockfile
-          bun run build
-      - name: Lint, typecheck, and test in parallel
-        run: |
+          set -euo pipefail
+          npm run lint & p1=$!
+          npm run typecheck & p2=$!
+          npm test & p3=$!
+          npm run test:package & p4=$!
+          npm run build:binaries & p5=$!
           rc=0
-          (bun run lint) & p1=$!
-          (bun run typecheck) & p2=$!
-          (bun run test) & p3=$!
-          wait "$p1" || rc=1
-          wait "$p2" || rc=1
-          wait "$p3" || rc=1
+          for pid in "$p1" "$p2" "$p3" "$p4" "$p5"; do wait "$pid" || rc=1; done
           exit "$rc"
+      - name: Smoke-test the linux-x64 binary natively
+        run: node packages/agent-cli/scripts/binary-smoke.mjs packages/agent-cli/binaries/agent-cli-linux-x64
       - name: Ensure generated tracked files match the release commit
         run: git diff --exit-code HEAD
-      - name: Pack and verify the npm release artifact offline
+      - name: Pack and verify the exact npm release tarball
+        env:
+          BLOXWAP_SMOKE_BUN: '1'
         run: |
-          rm -rf packages/agent-cli/artifacts
+          set -euo pipefail
           mkdir -p packages/agent-cli/artifacts
           npm pack --workspace @bloxwap/agent-cli --ignore-scripts --pack-destination packages/agent-cli/artifacts
           cp packages/agent-cli/SKILL.md packages/agent-cli/CHANGELOG.md packages/agent-cli/LICENSE packages/agent-cli/artifacts/
-          tarballs=(packages/agent-cli/artifacts/*.tgz)
-          [ "${#tarballs[@]}" -eq 1 ] && [ -f "${tarballs[0]}" ]
-          tarball="${tarballs[0]}"
-          pkg_dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/agent-cli-pack.XXXXXX")
-          trap 'rm -rf "$pkg_dir"' EXIT
-          tar -xzf "$tarball" -C "$pkg_dir"
-          tar -tzf "$tarball" > "$pkg_dir/entries.txt"
-          PKG_DIR="$pkg_dir" node --input-type=module <<'EOF'
-            import assert from "node:assert/strict";
-            import { execFileSync } from "node:child_process";
-            import { readFileSync, statSync } from "node:fs";
-            import { join } from "node:path";
-
-            const root = process.env.PKG_DIR;
-            const pkg = join(root, "package");
-            const manifest = JSON.parse(readFileSync(join(pkg, "package.json"), "utf8"));
-            assert.equal(manifest.name, "@bloxwap/agent-cli");
-            assert.equal(manifest.bin["agent-cli"], "dist/cli.js");
-            for (const s of ["preinstall", "install", "postinstall"]) {
-              assert.equal(manifest.scripts?.[s], undefined, `Unexpected ${s} script`);
-            }
-            for (const f of ["SKILL.md", "dist/cli.js", "README.md", "LICENSE", "CHANGELOG.md"]) {
-              assert.ok(statSync(join(pkg, f)).isFile(), `Missing ${f}`);
-            }
-            const entries = readFileSync(join(root, "entries.txt"), "utf8").trim().split("\n");
-            assert.ok(!entries.some((e) => /^package\/(apps|src|test|scripts|node_modules)\//.test(e)), "Tarball contains dev files");
-            const cli = readFileSync(join(pkg, "dist/cli.js"), "utf8");
-            assert.ok(cli.startsWith("#!/usr/bin/env node\n"), "CLI must have a Node shebang");
-            assert.ok(statSync(join(pkg, "dist/cli.js")).mode & 0o111, "CLI must be executable");
-            assert.ok(readFileSync(join(pkg, "SKILL.md"), "utf8").includes(`  version: "${manifest.version}"`), "SKILL.md version mismatch");
-            const help = JSON.parse(execFileSync(process.execPath, ["packages/agent-cli/dist/cli.js", "--help"], { input: "", encoding: "utf8" }));
-            assert.equal(help.ok, true);
-            assert.ok(help.data.commands.some(({ name }) => name === "order"));
-            const schema = JSON.parse(execFileSync(process.execPath, ["packages/agent-cli/dist/cli.js", "schema", "order"], { input: "", encoding: "utf8" }));
-            assert.equal(schema.ok, true);
-            assert.ok(schema.data.input.properties.coin);
-            console.log(`PASS: offline tarball + CLI smoke for ${manifest.name}@${manifest.version} (${entries.length} files)`);
-          EOF
+          for release_tarball in "$PWD"/packages/agent-cli/artifacts/*.tgz; do
+            BLOXWAP_SMOKE_TARBALL="$release_tarball" npm run test:package
+          done
+      - name: Recheck tagged main ancestry before publishing
+        run: node packages/agent-cli/scripts/verify-release.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-binaries
+          path: packages/agent-cli/binaries/agent-cli-*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: npm-package
           path: packages/agent-cli/artifacts/*
           compression-level: 0
-          retention-days: 1
           if-no-files-found: error
+          retention-days: 7
 
-  # Only the publish job uses GitHub-hosted Ubuntu: npm trusted publishing (OIDC)
-  # and provenance require it (https://docs.npmjs.com/trusted-publishers/).
+  macos-smoke:
+    # Runs in parallel with build on a Mac mini to verify both macOS binaries (native arm64
+    # and Rosetta x64) without uploading 200+ MB binaries over the Mac mini uplink.
+    name: macOS binary smoke
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          clean: false
+      - name: Selective clean (preserve node_modules)
+        run: git clean -ffdx -e node_modules -e '**/node_modules'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.4.4'
+          no-cache: true
+      - run: bun install --frozen-lockfile
+      - name: Compile and smoke-test Darwin arm64 and x64 binaries in parallel
+        run: |
+          set -euo pipefail
+          (cd packages/agent-cli && node scripts/generate-skill.mjs && node scripts/build-binaries.mjs bun-darwin-arm64 bun-darwin-x64)
+          node packages/agent-cli/scripts/binary-smoke.mjs packages/agent-cli/binaries/agent-cli-darwin-arm64 & p1=$!
+          BLOXWAP_SMOKE_ROSETTA=1 node packages/agent-cli/scripts/binary-smoke.mjs packages/agent-cli/binaries/agent-cli-darwin-x64 & p2=$!
+          rc=0
+          wait "$p1" || rc=1
+          wait "$p2" || rc=1
+          exit "$rc"
+
+  # npm trusted publishing (OIDC) and provenance on GitHub-hosted Ubuntu.
   publish:
-    needs: [build, security]
+    needs: [build, macos-smoke, security]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && vars.BLOXWAP_PUBLISH == '1'
     runs-on: ubuntu-24.04
     environment: npm-release
-    timeout-minutes: 5
+    timeout-minutes: 10
     concurrency:
       group: agent-cli-npm-publish
       cancel-in-progress: false
@@ -134,12 +146,22 @@ jobs:
             /packages/agent-cli/scripts/publication.mjs
             /packages/agent-cli/scripts/publish-artifact.mjs
       # Do not restore dependency caches in the release job.
-      # Node 24 bundles npm >= 11.6 (OIDC trusted publishing requires >= 11.5.1).
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
+      - name: Verify bundled npm supports OIDC trusted publishing
+        run: |
+          set -euo pipefail
+          npm_version=$(npm --version)
+          echo "Using bundled npm $npm_version"
+          node --input-type=module -e '
+            const [maj, min, pat] = process.argv[1].split(".").map(Number);
+            if (maj < 11 || (maj === 11 && (min < 5 || (min === 5 && pat < 1)))) {
+              throw new Error("npm >= 11.5.1 is required for OIDC trusted publishing (got " + process.argv[1] + ")");
+            }
+          ' "$npm_version"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: npm-package
@@ -148,12 +170,46 @@ jobs:
         run: node packages/agent-cli/scripts/publish-artifact.mjs release
 
   release:
-    name: Verify and release
+    # Free ubuntu-24.04 uploads all checksummed binaries to the GitHub Release at 1 Gbps
+    # immediately after npm publish without waiting on registry propagation polling.
+    name: Publish GitHub Release
     needs: publish
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write   # GitHub release with the checksummed binaries
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: native-binaries
+          path: release
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: npm-package
+          path: release
+      - name: Prepare release checksums
+        run: node packages/agent-cli/scripts/release-checksums.mjs release
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: release/*
+
+  verify-published:
+    # Post-release npm propagation and install smoke runs after the GitHub Release is live.
+    name: Verify published registry package
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -170,29 +226,11 @@ jobs:
         with:
           name: npm-package
           path: release
-      - name: Build native binaries in parallel with publication integrity check
+      - name: Verify published integrity and public npm/bunx install
+        env:
+          BLOXWAP_SMOKE_REGISTRY: '1'
+          BLOXWAP_SMOKE_BUN: '1'
         run: |
-          rc=0
-          (
-            set -euo pipefail
-            bun install --frozen-lockfile
-            bun run build:binaries
-            rc_smoke=0
-            (node packages/agent-cli/scripts/binary-smoke.mjs packages/agent-cli/binaries/agent-cli-darwin-arm64) & s1=$!
-            (BLOXWAP_SMOKE_ROSETTA=1 node packages/agent-cli/scripts/binary-smoke.mjs packages/agent-cli/binaries/agent-cli-darwin-x64) & s2=$!
-            wait "$s1" || rc_smoke=1
-            wait "$s2" || rc_smoke=1
-            [ "$rc_smoke" -eq 0 ]
-            cp packages/agent-cli/binaries/* release/
-          ) & p1=$!
-          (node packages/agent-cli/scripts/verify-publication.mjs release) & p2=$!
-          wait "$p1" || rc=1
-          wait "$p2" || rc=1
-          exit "$rc"
-      - name: Prepare release checksums
-        run: node packages/agent-cli/scripts/release-checksums.mjs release
-      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
-        with:
-          generate_release_notes: true
-          fail_on_unmatched_files: true
-          files: release/*
+          set -euo pipefail
+          node packages/agent-cli/scripts/verify-publication.mjs release
+          npm run test:package

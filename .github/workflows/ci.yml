@@ -3,19 +3,22 @@ on:
   push:
     branches: [main]
   pull_request:
-permissions: {}
+permissions:
+  contents: read
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  check:
+  changes:
     # Security: never run fork PR code on the self-hosted runner.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, macOS, ARM64]
-    timeout-minutes: 10
+    timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
+    outputs:
+      code: ${{ github.event_name != 'pull_request' && 'true' || steps.filter.outputs.code }}
     steps:
       # Skip doc-only PRs: root Markdown, docs/ and evidence/ are not read by build, lint,
       # typecheck or tests. Package Markdown (SKILL.md, README, CHANGELOG) is packed and tested, so it still runs.
@@ -34,29 +37,73 @@ jobs:
               - '!.github/ISSUE_TEMPLATE/**'
               - '!.github/pull_request_template.md'
               - '!**/CODEOWNERS'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name != 'pull_request' || steps.filter.outputs.code == 'true'
+
+  check:
+    needs: changes
+    # Security: never run fork PR code on the self-hosted runner.
+    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, macOS, ARM64]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          clean: false
+      - name: Selective clean (preserve node_modules)
+        run: git clean -ffdx -e node_modules -e '**/node_modules'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        if: github.event_name != 'pull_request' || steps.filter.outputs.code == 'true'
         with:
           bun-version: '1.4.4'
-      - name: Install and build
-        if: github.event_name != 'pull_request' || steps.filter.outputs.code == 'true'
+          no-cache: true
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Run lint, typecheck, and tests in parallel
         run: |
-          bun install --frozen-lockfile
-          bun run build
-      - name: Lint, typecheck, test, and smoke-check package in parallel
-        if: github.event_name != 'pull_request' || steps.filter.outputs.code == 'true'
-        run: |
+          set -euo pipefail
+          bun run lint & p1=$!
+          bun run typecheck & p2=$!
+          bun run typecheck:tsc & p3=$!
+          npm test & p4=$!
           rc=0
-          (bun run lint) & p1=$!
-          (bun run typecheck) & p2=$!
-          (bun run test) & p3=$!
-          (npm pack --workspace @bloxwap/agent-cli --dry-run --ignore-scripts && node packages/agent-cli/dist/cli.js --help >/dev/null && node packages/agent-cli/dist/cli.js schema order >/dev/null) & p4=$!
-          wait "$p1" || rc=1
-          wait "$p2" || rc=1
-          wait "$p3" || rc=1
-          wait "$p4" || rc=1
+          for pid in "$p1" "$p2" "$p3" "$p4"; do wait "$pid" || rc=1; done
+          exit "$rc"
+
+  typecheck-linux:
+    # Native free ubuntu-24.04 replaces Colima Rosetta emulation (~20s vs 166s).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.4.4'
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: runner.environment == 'github-hosted'
+        with:
+          path: ~/.bun/install/cache
+          key: agent-cli-bun-linux-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            agent-cli-bun-linux-
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Run Linux typecheck and docs checks in parallel
+        run: |
+          set -euo pipefail
+          bun run typecheck & p1=$!
+          bun run typecheck:tsc & p2=$!
+          bun run docs:check & p3=$!
+          bun run docs:check:tsc & p4=$!
+          rc=0
+          for pid in "$p1" "$p2" "$p3" "$p4"; do wait "$pid" || rc=1; done
           exit "$rc"

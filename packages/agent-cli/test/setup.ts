@@ -2,7 +2,8 @@ import { afterAll, beforeAll, vi } from 'vitest';
 import { mkdir, rm } from 'node:fs/promises';
 const testHome = vi.hoisted(() => {
   const root = process.env.RUNNER_TEMP || '/tmp';
-  return `${root}/bloxwap-unit-${process.pid}-${Math.random().toString(16).slice(2)}`;
+  // Keep testHome short so nested Unix domain sockets stay well below macOS's 104-byte sun_path limit.
+  return `${root}/bw-${process.pid}-${Math.random().toString(16).slice(2, 10)}`;
 });
 vi.mock('node:os', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:os')>()),
