@@ -65,18 +65,25 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - run: bun install --frozen-lockfile
-      - name: Build docs, run checks, lint, HIG drift, and install Chromium in parallel
+      - name: Build docs, lint, HIG drift, and install Chromium in parallel
         run: |
           set -euo pipefail
           bun run docs:build & p1=$!
-          bun run docs:check & p2=$!
-          bun run lint & p3=$!
-          node .hig/scripts/drift.mjs --root . --config hig-drift.json & p4=$!
-          bun x playwright install --with-deps chromium & p5=$!
+          bun run lint & p2=$!
+          node .hig/scripts/drift.mjs --root . --config hig-drift.json & p3=$!
+          bun x playwright install --with-deps chromium & p4=$!
           rc=0
-          for pid in "$p1" "$p2" "$p3" "$p4" "$p5"; do wait "$pid" || rc=1; done
+          for pid in "$p1" "$p2" "$p3" "$p4"; do wait "$pid" || rc=1; done
           exit "$rc"
-      - run: bun run docs:smoke
+      - name: Check built docs and run browser smoke in parallel
+        run: |
+          set -euo pipefail
+          bun run docs:check & p1=$!
+          bun run docs:smoke & p2=$!
+          rc=0
+          wait "$p1" || rc=1
+          wait "$p2" || rc=1
+          exit "$rc"
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
