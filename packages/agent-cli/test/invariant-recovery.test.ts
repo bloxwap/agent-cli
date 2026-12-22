@@ -308,8 +308,19 @@ test('unrelated ledger credits cannot settle a deposit and one transaction canno
 });
 
 test('signature step claims serialize callers and retain uncertain submissions', async () => {
+  const { generatePrivateKey, privateKeyToAccount } = await import(
+    'viem/accounts'
+  );
+  const master = privateKeyToAccount(generatePrivateKey());
   const file = path(),
-    d = deposit('signed', config().masterAddress!);
+    d = deposit('signed', master.address);
+  const signPayload = {
+    signatureKind: 'eip712',
+    domain: { name: 'Relay', version: '1', chainId: 42161 },
+    types: { Authorize: [{ name: 'nonce', type: 'uint256' }] },
+    primaryType: 'Authorize',
+    message: { nonce: '1' },
+  };
   d.quote = {
     ...quoteFixture,
     steps: [
@@ -320,7 +331,7 @@ test('signature step claims serialize callers and retain uncertain submissions',
           {
             status: 'incomplete',
             data: {
-              sign: {},
+              sign: signPayload,
               post: { method: 'POST', endpoint: '/execute', body: {} },
             },
           },
@@ -332,7 +343,12 @@ test('signature step claims serialize callers and retain uncertain submissions',
   const submit = vi.fn(async () => {
     throw new Error('lost response');
   });
-  const signature = '0x' + '11'.repeat(64) + '1b';
+  const signature = await master.signTypedData({
+    domain: signPayload.domain,
+    types: signPayload.types,
+    primaryType: 'Authorize',
+    message: { nonce: 1n },
+  });
   const results = await Promise.allSettled(
     [1, 2].map(() =>
       submitDepositSignature(d.id, 'sign:0', signature, { path: file, submit }),

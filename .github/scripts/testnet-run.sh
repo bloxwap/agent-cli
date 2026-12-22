@@ -73,7 +73,8 @@ docker run --rm --init --platform linux/arm64 \
   -e GITHUB_SHA -e GITHUB_RUN_ID \
   -e BLOXWAP_E2E -e BLOXWAP_TEST_ACCOUNT_ONLY \
   -e BLOXWAP_TEST_MASTER_KEY \
-  -v "$stage:/work" -w /work node:24-bookworm \
+  -v "$stage:/work" -w /work \
+  node:24-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f \
   sh -eu -c '
 export PATH="/work/bun:$PATH"
 bun install --frozen-lockfile

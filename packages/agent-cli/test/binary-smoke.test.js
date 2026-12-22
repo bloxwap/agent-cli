@@ -15,7 +15,7 @@ test('docker platform wraps the binary for a Colima linux container', () => {
       'linux/amd64',
       '-v',
       '/opt/agent-cli-linux-x64:/opt/agent-cli:ro',
-      'debian:bookworm-slim',
+      'debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c',
       '/opt/agent-cli',
       '--help',
     ],

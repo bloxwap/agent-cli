@@ -5,6 +5,7 @@ import { commandConfig } from './read.js';
 import {
   assertApprovedNetwork,
   assertLiveMode,
+  tradingServices,
   withTradeLock,
 } from '../core/trading.js';
 import { cancelOrders, cancelSchema } from './cancel.js';
@@ -15,6 +16,7 @@ import { AgentCliError } from '../errors/index.js';
 export function markRevoked(config: Config) {
   config.revoked = true;
   config.approved = false;
+  config.eoaKeyRef = undefined;
   return config;
 }
 register('revoke', {
@@ -35,6 +37,7 @@ register('revoke', {
         input.cancelOrders && !config.revoked
           ? structuredClone(config)
           : undefined;
+      const previousSigner = previous ? activeRunner?.signer : undefined;
       markRevoked(config);
       await saveConfig(config, context.configPath);
       if (activeRunner) {
@@ -44,7 +47,14 @@ register('revoke', {
       // Local disable has committed before optional cancellation, nonce allocation,
       // signature validation or remote requests can fail.
       if (previous)
-        await cancelOrders(previous, cancelSchema.parse({ all: true }));
+        await cancelOrders(
+          previous,
+          cancelSchema.parse({ all: true }),
+          await tradingServices(previous, {
+            signerOverride: previousSigner,
+            allowRevokedRunner: true,
+          }),
+        );
       const {
         approvalTemplate,
         newApproval,

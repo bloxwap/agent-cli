@@ -4,19 +4,45 @@ import { isTerminalDeposit } from './status.js';
 import { AgentCliError } from '../errors/index.js';
 import { jsonRequest } from '../core/http.js';
 import {
+  validateRelayEndpoint,
+  validateRelaySignaturePayload,
+  type RelaySignatureContext,
+  type ValidatedEip712Payload,
+} from './signature-validation.js';
+import {
   readDeposits,
   updateDeposits,
   depositPath,
   selectDeposit,
   type Deposit,
 } from './store.js';
+
+function depositSignatureContext(deposit: Deposit): RelaySignatureContext {
+  const input = deposit.quote.details.currencyIn;
+  const originChainId =
+    typeof input?.currency?.chainId === 'number'
+      ? input.currency.chainId
+      : undefined;
+  const originCurrency =
+    typeof input?.currency?.address === 'string'
+      ? input.currency.address
+      : undefined;
+  return {
+    originChainId,
+    originCurrency,
+    amount: input?.amount,
+    recipient: deposit.recipient,
+  };
+}
+
 export function signatureSteps(deposit: Deposit) {
   const completed = new Set(deposit.completedSteps);
+  const context = depositSignatureContext(deposit);
   return deposit.quote.steps.flatMap((step) =>
     step.kind === 'signature'
       ? step.items.map((item, index) => {
           const id = `${step.id}:${index}`;
-          const payload = signaturePayload(item.data.sign);
+          const payload = signaturePayload(item.data.sign, context);
           return {
             id,
             requiresSignature: !completed.has(id),
@@ -66,17 +92,36 @@ export async function submitDepositSignature(
         'Submit signatures in step order',
         { nextStep: step.id },
       );
+    const { recoverViemTypedDataAddress } = await import(
+      '../wallet/viem-recover.js'
+    );
+    let recovered: string;
+    try {
+      recovered = await recoverViemTypedDataAddress({
+        domain: step.payload.domain,
+        types: step.payload.types,
+        primaryType: step.payload.primaryType,
+        message: step.payload.message,
+        signature: signature as `0x${string}`,
+      });
+    } catch {
+      throw new AgentCliError(
+        'CONFIG_INVALID',
+        'Invalid EIP-712 funding signature',
+      );
+    }
+    if (recovered.toLowerCase() !== deposit.recipient.toLowerCase())
+      throw new AgentCliError(
+        'POLICY_REJECTED',
+        'Funding signature signer does not match deposit recipient',
+        { expected: deposit.recipient, recovered },
+      );
     const post = step.post as {
       endpoint: string;
       method: string;
       body: Record<string, unknown>;
     };
-    if (
-      !post ||
-      post.method !== 'POST' ||
-      !post.endpoint.startsWith('/') ||
-      post.endpoint.startsWith('//')
-    )
+    if (!post || post.method !== 'POST')
       throw new AgentCliError(
         'UPSTREAM_ERROR',
         'Invalid signature submission endpoint',
@@ -86,17 +131,15 @@ export async function submitDepositSignature(
       (deposit.network === 'testnet'
         ? 'https://api.testnets.relay.link'
         : 'https://api.relay.link');
-    const baseOrigin = new URL(base).origin;
-    const url = new URL(post.endpoint, base);
+    const url = validateRelayEndpoint(post.endpoint, base, 'post');
     const claim = deposit.stepClaims?.[stepId];
     if (claim) {
       if (step.check?.method === 'GET') {
-        const checkUrl = new URL(step.check.endpoint, base);
-        if (checkUrl.origin !== baseOrigin)
-          throw new AgentCliError(
-            'POLICY_REJECTED',
-            'Untrusted signature status destination',
-          );
+        const checkUrl = validateRelayEndpoint(
+          step.check.endpoint,
+          base,
+          'check',
+        );
         const status = (await (options.check ?? jsonRequest)(
           checkUrl.toString(),
         )) as { status?: string };
@@ -116,11 +159,6 @@ export async function submitDepositSignature(
         false,
       );
     }
-    if (url.origin !== baseOrigin)
-      throw new AgentCliError(
-        'POLICY_REJECTED',
-        'Untrusted signature destination',
-      );
     // Relay's generic step contract puts the wallet signature in the query.
     url.searchParams.set('signature', signature);
     await updateDeposits(options.path, (fresh) => {
@@ -154,15 +192,9 @@ export async function submitDepositSignature(
   });
 }
 
-function signaturePayload(value: unknown) {
-  if (!value || typeof value !== 'object') return value;
-  const sign = value as Record<string, unknown>;
-  if (sign.signatureKind === 'eip712')
-    return {
-      domain: sign.domain,
-      types: sign.types,
-      primaryType: sign.primaryType,
-      message: sign.message ?? sign.value,
-    };
-  return value;
+function signaturePayload(
+  value: unknown,
+  context: RelaySignatureContext,
+): ValidatedEip712Payload {
+  return validateRelaySignaturePayload(value, context);
 }

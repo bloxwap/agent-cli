@@ -64,6 +64,19 @@ export async function prepareOrder(
   }
   if (!price) throw new AgentCliError('INVALID_PRICE', 'Provide limit price');
   price = roundPrice(price, market.szDecimals);
+  const isTrigger = input.type === 'tp' || input.type === 'sl';
+  let triggerPrice: string | undefined;
+  if (isTrigger) {
+    if (!input.triggerPrice)
+      throw new AgentCliError('INVALID_PRICE', 'Trigger price required');
+    if (!input.price && !input.reduceOnly)
+      throw new AgentCliError(
+        'POLICY_REJECTED',
+        'Market trigger orders must be reduceOnly; provide a limit price for non-reduce-only trigger orders',
+        { limit: 'reduceOnly', type: input.type },
+      );
+    triggerPrice = roundPrice(input.triggerPrice, market.szDecimals);
+  }
   const riskServices: TradingServices = {
     ...services,
     market: async (coin) =>
@@ -76,26 +89,24 @@ export async function prepareOrder(
       coin: input.coin,
       size,
       price,
+      triggerPrice,
       side: input.side,
       leverage: 1,
       reduceOnly: input.reduceOnly,
     },
     riskServices,
   );
-  let type: unknown = {
-    limit: { tif: input.type === 'market' ? 'Ioc' : input.tif },
-  };
-  if (input.type === 'tp' || input.type === 'sl') {
-    if (!input.triggerPrice)
-      throw new AgentCliError('INVALID_PRICE', 'Trigger price required');
-    type = {
-      trigger: {
-        isMarket: !input.price,
-        triggerPx: roundPrice(input.triggerPrice, market.szDecimals),
-        tpsl: input.type,
-      },
-    };
-  }
+  const type: unknown = isTrigger
+    ? {
+        trigger: {
+          isMarket: !input.price,
+          triggerPx: triggerPrice!,
+          tpsl: input.type,
+        },
+      }
+    : {
+        limit: { tif: input.type === 'market' ? 'Ioc' : input.tif },
+      };
   return {
     a: market.asset,
     b: input.side === 'buy',

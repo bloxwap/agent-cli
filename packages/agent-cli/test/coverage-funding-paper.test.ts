@@ -10,6 +10,7 @@ import {
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import {
   decimalNumber,
   formatUsdc,
@@ -81,7 +82,6 @@ afterEach(() => {
 
 const ADDR_A = '0x' + 'a'.repeat(40);
 const ADDR_B = '0x' + 'b'.repeat(40);
-const SIG = '0x' + '11'.repeat(64) + '1b';
 const CLOID_1 = '0x' + 'aa'.repeat(16);
 const CLOID_2 = '0x' + 'bb'.repeat(16);
 
@@ -110,6 +110,15 @@ function makeDeposit(overrides: Partial<Deposit> = {}): Deposit {
   };
 }
 
+const SIGN_WALLET = privateKeyToAccount(generatePrivateKey());
+const DEFAULT_EIP712_SIGN = {
+  signatureKind: 'eip712',
+  domain: { name: 'Relay', version: '1', chainId: 42161 },
+  types: { Authorize: [{ name: 'nonce', type: 'uint256' }] },
+  primaryType: 'Authorize',
+  message: { nonce: '1' },
+};
+
 function makeSigQuote(
   overrides: {
     sign?: unknown;
@@ -118,6 +127,7 @@ function makeSigQuote(
   } = {},
 ): RelayQuote {
   const quote = structuredClone(quoteFixture);
+  quote.details.recipient = SIGN_WALLET.address;
   quote.steps = [
     {
       id: 'sig-step',
@@ -128,7 +138,7 @@ function makeSigQuote(
         {
           status: 'incomplete',
           data: {
-            sign: 'sign' in overrides ? overrides.sign : { message: 'hello' },
+            sign: 'sign' in overrides ? overrides.sign : DEFAULT_EIP712_SIGN,
             post:
               'post' in overrides
                 ? overrides.post
@@ -288,19 +298,24 @@ describe('funding/relay coverage', () => {
 });
 
 describe('funding/signatures coverage', () => {
-  test('handles primitive sign payload, invalid signature, default path, expired quote, invalid/untrusted endpoints, and GET reconciliation', async () => {
+  test('rejects non-EIP-712 payloads, validates signatures, endpoints, expired quotes, and GET reconciliation', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'bloxwap-sig-cov-'));
     const path = join(dir, 'deposits.json');
-    const claimHash = createHash('sha256').update(SIG).digest('hex');
+    const validSig = await SIGN_WALLET.signTypedData({
+      domain: DEFAULT_EIP712_SIGN.domain,
+      types: DEFAULT_EIP712_SIGN.types,
+      primaryType: 'Authorize',
+      message: { nonce: 1n },
+    });
+    const claimHash = createHash('sha256').update(validSig).digest('hex');
     try {
-      // Primitive sign payload
+      // Primitive sign payload is rejected
       const rawSignDeposit = makeDeposit({
         id: 'dep-sig',
+        recipient: SIGN_WALLET.address,
         quote: makeSigQuote({ sign: 'raw-string-payload' }),
       });
-      expect(signatureSteps(rawSignDeposit)[0].payload).toBe(
-        'raw-string-payload',
-      );
+      expect(() => signatureSteps(rawSignDeposit)).toThrow(/EIP-712/);
 
       // Invalid signature format
       await expect(
@@ -312,6 +327,7 @@ describe('funding/signatures coverage', () => {
       const mainnetDep = makeDeposit({
         id: 'dep-mainnet',
         network: 'mainnet',
+        recipient: SIGN_WALLET.address,
         quote: makeSigQuote(),
       });
       await writeDeposits([mainnetDep], defaultFile);
@@ -323,8 +339,8 @@ describe('funding/signatures coverage', () => {
         const res = await submitDepositSignature(
           'dep-mainnet',
           'sig-step:0',
-          SIG,
-          { account: { network: 'mainnet', recipient: ADDR_A } },
+          validSig,
+          { account: { network: 'mainnet', recipient: SIGN_WALLET.address } },
         );
         expect(res).toMatchObject({ depositId: 'dep-mainnet' });
         expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -339,12 +355,13 @@ describe('funding/signatures coverage', () => {
       // Expired quote without claim
       const expiredDep = makeDeposit({
         id: 'dep-exp',
+        recipient: SIGN_WALLET.address,
         quote: makeSigQuote(),
         expiresAt: Date.now() - 10_000,
       });
       await writeDeposits([expiredDep], path);
       await expect(
-        submitDepositSignature('dep-exp', 'sig-step:0', SIG, { path }),
+        submitDepositSignature('dep-exp', 'sig-step:0', validSig, { path }),
       ).rejects.toMatchObject({
         code: 'CONFIG_INVALID',
         message: 'Deposit quote expired',
@@ -353,25 +370,27 @@ describe('funding/signatures coverage', () => {
       // Invalid post endpoint (missing / or // or wrong method)
       const badPostDep = makeDeposit({
         id: 'dep-badpost',
+        recipient: SIGN_WALLET.address,
         quote: makeSigQuote({
           post: { method: 'GET', endpoint: '/authorize', body: {} },
         }),
       });
       await writeDeposits([badPostDep], path);
       await expect(
-        submitDepositSignature('dep-badpost', 'sig-step:0', SIG, { path }),
+        submitDepositSignature('dep-badpost', 'sig-step:0', validSig, { path }),
       ).rejects.toMatchObject({ code: 'UPSTREAM_ERROR' });
 
       // Untrusted post destination (starts with '/' and not '//', but backslash changes URL origin)
       const backslashDep = makeDeposit({
         id: 'dep-evil',
+        recipient: SIGN_WALLET.address,
         quote: makeSigQuote({
           post: { method: 'POST', endpoint: '/\\evil.example/steal', body: {} },
         }),
       });
       await writeDeposits([backslashDep], path);
       await expect(
-        submitDepositSignature('dep-evil', 'sig-step:0', SIG, { path }),
+        submitDepositSignature('dep-evil', 'sig-step:0', validSig, { path }),
       ).rejects.toMatchObject({
         code: 'POLICY_REJECTED',
         message: 'Untrusted signature destination',
@@ -380,6 +399,7 @@ describe('funding/signatures coverage', () => {
       // Step claim reconciliation: untrusted GET check origin
       const untrustedCheckDep = makeDeposit({
         id: 'dep-check-evil',
+        recipient: SIGN_WALLET.address,
         quote: makeSigQuote({
           check: { method: 'GET', endpoint: 'https://evil.example/status' },
         }),
@@ -390,7 +410,7 @@ describe('funding/signatures coverage', () => {
       });
       await writeDeposits([untrustedCheckDep], path);
       await expect(
-        submitDepositSignature('dep-check-evil', 'sig-step:0', SIG, { path }),
+        submitDepositSignature('dep-check-evil', 'sig-step:0', validSig, { path }),
       ).rejects.toMatchObject({
         code: 'POLICY_REJECTED',
         message: 'Untrusted signature status destination',
@@ -399,8 +419,9 @@ describe('funding/signatures coverage', () => {
       // Step claim reconciliation: GET check returns 'complete'
       const checkCompleteDep = makeDeposit({
         id: 'dep-check-ok',
+        recipient: SIGN_WALLET.address,
         quote: makeSigQuote({
-          check: { method: 'GET', endpoint: '/check-status' },
+          check: { method: 'GET', endpoint: '/intents/status/v3' },
         }),
         stepClaims: {
           'sig-step:0': { state: 'submitting', signatureHash: claimHash },
@@ -408,7 +429,7 @@ describe('funding/signatures coverage', () => {
       });
       await writeDeposits([checkCompleteDep], path);
       expect(
-        await submitDepositSignature('dep-check-ok', 'sig-step:0', SIG, {
+        await submitDepositSignature('dep-check-ok', 'sig-step:0', validSig, {
           path,
           check: async () => ({ status: 'complete' }),
         }),
@@ -417,7 +438,7 @@ describe('funding/signatures coverage', () => {
       // Step claim reconciliation: GET check returns 'success'
       await writeDeposits([checkCompleteDep], path);
       expect(
-        await submitDepositSignature('dep-check-ok', 'sig-step:0', SIG, {
+        await submitDepositSignature('dep-check-ok', 'sig-step:0', validSig, {
           path,
           check: async () => ({ status: 'success' }),
         }),
@@ -430,19 +451,20 @@ describe('funding/signatures coverage', () => {
         vi.fn(async () => jsonResponse({ status: 'pending' })),
       );
       await expect(
-        submitDepositSignature('dep-check-ok', 'sig-step:0', SIG, { path }),
+        submitDepositSignature('dep-check-ok', 'sig-step:0', validSig, { path }),
       ).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
 
       // Step already recorded in completedSteps during submit (covers !current.completedSteps.includes false branch)
       const raceDep = makeDeposit({
         id: 'dep-race',
+        recipient: SIGN_WALLET.address,
         quote: makeSigQuote(),
       });
       await writeDeposits([raceDep], path);
       const raceRes = await submitDepositSignature(
         'dep-race',
         'sig-step:0',
-        SIG,
+        validSig,
         {
           path,
           submit: async () => {

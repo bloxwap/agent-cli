@@ -2,6 +2,10 @@ import { z } from 'zod';
 import { jsonRequest } from '../core/http.js';
 import { AgentCliError } from '../errors/index.js';
 import { mapRelayError } from '../errors/mappers.js';
+import {
+  validateRelayEndpoint,
+  validateRelaySignaturePayload,
+} from './signature-validation.js';
 export const PERPS_USDC = '0x00000000000000000000000000000000';
 export interface QuoteRequest {
   user: string;
@@ -172,5 +176,40 @@ export function validateQuote(
       'CONFIG_INVALID',
       'Funding quote has duplicate step IDs',
     );
+  for (const step of quote.steps) {
+    if (step.kind !== 'signature') continue;
+    for (const entry of step.items) {
+      validateRelaySignaturePayload(entry.data.sign, {
+        originChainId: request.originChainId,
+        originCurrency: request.originCurrency,
+        amount: request.amount,
+        recipient: request.recipient,
+      });
+      if (entry.data.post !== undefined) {
+        const post = entry.data.post as {
+          method?: unknown;
+          endpoint?: unknown;
+        };
+        if (!post || post.method !== 'POST')
+          throw new AgentCliError(
+            'UPSTREAM_ERROR',
+            'Invalid signature submission endpoint',
+          );
+        validateRelayEndpoint(post.endpoint, 'https://api.relay.link', 'post');
+      }
+      if (entry.check !== undefined) {
+        if (entry.check.method !== 'GET')
+          throw new AgentCliError(
+            'POLICY_REJECTED',
+            'Untrusted signature status destination',
+          );
+        validateRelayEndpoint(
+          entry.check.endpoint,
+          'https://api.relay.link',
+          'check',
+        );
+      }
+    }
+  }
   return parsed;
 }

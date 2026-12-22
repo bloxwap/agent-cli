@@ -18,7 +18,7 @@ export function DocsCodeBlock(props: CodeBlockProps) {
   return <CodeBlock
     ref={containerRef}
     {...props}
-    viewportProps={{ 'aria-label': 'Code sample', ...props.viewportProps }}
+    viewportProps={{ role: 'region', 'aria-label': 'Code sample', ...props.viewportProps }}
     Actions={props.Actions ?? (({ className }) => <div className={`empty:hidden${className ? ` ${className}` : ''}`}>
       {allowCopy && <CopyButton text={getText} label="Copy code" />}
     </div>)}

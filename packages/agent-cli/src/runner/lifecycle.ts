@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile, unlink, mkdir, chmod } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -41,10 +41,30 @@ export function isAlive(pid: number) {
     return (error as NodeJS.ErrnoException).code === 'EPERM';
   }
 }
-export async function runningInfo(
+export interface RunnerSession {
+  info: RunnerInfo;
+  secret: string;
+}
+export type RunnerPidState =
+  | { state: 'missing' }
+  | { state: 'unresponsive'; info: RunnerInfo }
+  | { state: 'ready'; info: RunnerInfo; secret: string };
+const runnerRecordSchema = z.object({
+  pid: z.number().int().positive(),
+  startedAt: z.number().int().nonnegative(),
+  network: z.enum(['mainnet', 'testnet']),
+  ready: z.boolean(),
+  token: z.string().min(1),
+  secret: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  status: z.enum(['starting', 'ready', 'unresponsive']).optional(),
+  account: z.string().optional(),
+  mode: z.enum(['live', 'paper']).optional(),
+  configPath: z.string().optional(),
+});
+async function readRawRunnerRecord(
   path = runnerPidPath(),
-): Promise<RunnerInfo | null> {
-  let info: RunnerInfo;
+): Promise<{ info: RunnerInfo; secret?: string } | null> {
+  let parsed: z.infer<typeof runnerRecordSchema>;
   try {
     const raw = JSON.parse(await readFile(path, 'utf8'));
     if (
@@ -57,19 +77,7 @@ export async function runningInfo(
       }) === 'dead'
     )
       return null;
-    info = z
-      .object({
-        pid: z.number().int().positive(),
-        startedAt: z.number().int().nonnegative(),
-        network: z.enum(['mainnet', 'testnet']),
-        ready: z.boolean(),
-        token: z.string().min(1),
-        status: z.enum(['starting', 'ready', 'unresponsive']).optional(),
-        account: z.string().optional(),
-        mode: z.enum(['live', 'paper']).optional(),
-        configPath: z.string().optional(),
-      })
-      .parse(raw);
+    parsed = runnerRecordSchema.parse(raw);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw new AgentCliError(
@@ -78,6 +86,43 @@ export async function runningInfo(
       { path },
     );
   }
+  const { secret, ...info } = parsed;
+  return { info, secret };
+}
+export async function readRunnerPidState(
+  path = runnerPidPath(),
+): Promise<RunnerPidState> {
+  const record = await readRawRunnerRecord(path);
+  if (!record) return { state: 'missing' };
+  const { info, secret } = record;
+  const holder = holderState({
+    pid: info.pid,
+    createdAt: info.startedAt,
+    token: info.token,
+  });
+  if (holder === 'dead' || holder === 'reused') return { state: 'missing' };
+  if (holder === 'unknown' || !info.ready || !secret)
+    return {
+      state: 'unresponsive',
+      info: {
+        ...info,
+        ready: false,
+        status:
+          holder === 'unknown' ||
+          !secret ||
+          Date.now() - info.startedAt > STARTUP_TIMEOUT_MS
+            ? 'unresponsive'
+            : 'starting',
+      },
+    };
+  return { state: 'ready', info, secret };
+}
+export async function runningInfo(
+  path = runnerPidPath(),
+): Promise<RunnerInfo | null> {
+  const record = await readRawRunnerRecord(path);
+  if (!record) return null;
+  const { info, secret } = record;
   const holder = holderState({
     pid: info.pid,
     createdAt: info.startedAt,
@@ -100,17 +145,17 @@ export async function runningInfo(
           ? 'unresponsive'
           : 'starting',
     };
+  if (!secret) return { ...info, ready: false, status: 'unresponsive' };
   try {
     const { rpcCall, socketPath } = await import('./rpc.js');
-    const pong = (await rpcCall(
+    await rpcCall(
       'runner.ping',
       {},
-      socketPath(dirname(path)),
+      socketPath(dirname(path), secret),
       1_000,
-    )) as { token?: string };
-    return pong?.token === info.token
-      ? info
-      : { ...info, ready: false, status: 'unresponsive' };
+      { secret, token: info.token, pid: info.pid },
+    );
+    return info;
   } catch {
     return { ...info, ready: false, status: 'unresponsive' };
   }
@@ -122,6 +167,7 @@ export class Runner {
     lastFill: number | null;
   };
   readonly info: RunnerInfo;
+  readonly ipcSecret: string;
   readonly logger: Logger;
   signer?: Signer;
   private timer?: NodeJS.Timeout;
@@ -145,6 +191,7 @@ export class Runner {
         configSource(config)?.path ?? join(stateDir(), 'config.json'),
       ),
     };
+    this.ipcSecret = randomBytes(32).toString('hex');
     this.logger = new Logger({
       level: config.logLevel,
       directory: join(directory, 'logs'),
@@ -177,7 +224,10 @@ export class Runner {
         }
         this.lease = await acquireFileLock(path + '.owner', { staleMs: 1000 });
         try {
-          await atomicWrite(path, JSON.stringify(this.info));
+          await atomicWrite(
+            path,
+            JSON.stringify({ ...this.info, secret: this.ipcSecret }),
+          );
         } catch (error) {
           await this.lease.release();
           this.lease = undefined;
@@ -206,7 +256,7 @@ export class Runner {
     this.info.status = 'ready';
     await atomicWrite(
       join(this.directory, 'runner.pid'),
-      JSON.stringify(this.info),
+      JSON.stringify({ ...this.info, secret: this.ipcSecret }),
     );
   }
   onStopAdmission(cleanup: () => Promise<void>) {

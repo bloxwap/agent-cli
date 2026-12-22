@@ -6,23 +6,21 @@ on:
         type: boolean
         default: false
         description: Open a Changesets PR (requires organization permission)
-permissions:
-  contents: read
+permissions: {}
 concurrency:
   group: agent-cli-version-main
   cancel-in-progress: false
 jobs:
   version:
     if: github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
-      contents: write # push the Changesets version commit
-      pull-requests: write # open the Changesets PR
+      contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          clean: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -33,21 +31,50 @@ jobs:
           no-cache: true
       - run: bun install --frozen-lockfile
       - name: Prepare and validate a version patch
-        if: ${{ !inputs.create_pr }}
         run: |
           bun run version:candidate
           git diff --binary HEAD > version.patch
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ !inputs.create_pr }}
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: agent-cli-version-patch
           path: version.patch
           if-no-files-found: error
-      - uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1.9.0
-        if: inputs.create_pr
+          retention-days: 7
+
+  open-pr:
+    needs: version
+    if: github.ref == 'refs/heads/main' && inputs.create_pr
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          version: bun run version:candidate
-          title: 'chore: version agent-cli for release'
-          commit: 'chore: version agent-cli for release'
+          persist-credentials: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-cli-version-patch
+          path: .
+      - name: Apply verified version patch and open pull request
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ ! -s version.patch ]; then
+            echo "No version changes to open a pull request for."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B changeset-release/main
+          git apply --binary version.patch
+          rm -f version.patch
+          git add -A
+          git commit -m "chore: version agent-cli for release"
+          git push --force-with-lease origin changeset-release/main
+          gh pr create --base main --head changeset-release/main \
+            --title "chore: version agent-cli for release" \
+            --body "Automated version bump prepared from verified \`agent-cli-version-patch\`." \
+            || gh pr edit changeset-release/main --title "chore: version agent-cli for release"

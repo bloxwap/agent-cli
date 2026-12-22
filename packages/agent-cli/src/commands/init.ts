@@ -100,11 +100,43 @@ register('init', {
           'CONFIG_INVALID',
           'Expiry must be within 180 days',
         );
+      const wasRevoked = config.revoked;
+      const revokedAgentAddress = wasRevoked
+        ? config.agentAddress?.toLowerCase()
+        : undefined;
+      if (wasRevoked) {
+        if (!input.eoaKeyRef)
+          throw new AgentCliError(
+            'AGENT_NOT_APPROVED',
+            'Revoked agent cannot be re-initialized; complete exchange revocation and provide a new distinct eoaKeyRef',
+          );
+        if (revokedAgentAddress) {
+          const existingAgents = await hlInfo<{ address: string }[]>(
+            config.network,
+            'extraAgents',
+            { user: config.masterAddress },
+          );
+          if (
+            existingAgents.some(
+              (agent) => agent.address.toLowerCase() === revokedAgentAddress,
+            )
+          )
+            throw new AgentCliError(
+              'AGENT_NOT_APPROVED',
+              'Complete exchange revocation for the revoked agent before initializing a replacement',
+            );
+        }
+      }
       await prepareEoaAgent(
         config,
         null,
         input.eoaKeyRef as string | undefined,
       );
+      if (wasRevoked) {
+        config.revoked = false;
+        config.approved = false;
+        config.approval = undefined;
+      }
       const previousExpiry = config.agentExpiry;
       config.agentExpiry = expiry;
       if (expiry !== previousExpiry) config.approved = false;
@@ -250,7 +282,8 @@ register('init', {
             agent.address.toLowerCase() ===
               config.agentAddress?.toLowerCase() && agent.validUntil >= expiry,
         ) && maxBuilder >= config.builder.fee;
-      config.revoked = false;
+      if (!revokedAgentAddress || config.agentAddress?.toLowerCase() !== revokedAgentAddress)
+        config.revoked = false;
       if (config.approved) bindApproval(config);
       await saveConfig(config, context.configPath);
       const deeplink = `ethereum:${config.masterAddress}?request=${encodeURIComponent(JSON.stringify(pending.agent.typedData))}`;

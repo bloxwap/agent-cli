@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url';
 export function smokeInvocation(binary, args, env = process.env) {
   const platform = env.BLOXWAP_SMOKE_DOCKER_PLATFORM;
   if (platform) {
-    const image = env.BLOXWAP_SMOKE_DOCKER_IMAGE || 'debian:bookworm-slim';
+    const image =
+      env.BLOXWAP_SMOKE_DOCKER_IMAGE ||
+      'debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c';
     return {
       file: 'docker',
       argv: [

@@ -62,6 +62,9 @@ function inspectArgs(argv: string[]) {
       paper = false;
       continue;
     }
+    if (arg === '--direct') {
+      continue;
+    }
     if (arg === '--config') {
       configPath = argv[++i];
       if (!configPath) fastHelp = false;

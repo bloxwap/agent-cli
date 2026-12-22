@@ -3,7 +3,13 @@ import { join } from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { stateDir, migrate } from '../src/core/config.js';
 import { Runner, runningInfo } from '../src/runner/lifecycle.js';
-import { rpcServer, rpcCall, socketPath } from '../src/runner/rpc.js';
+import {
+  commandRequestMac,
+  rpcAuth,
+  rpcServer,
+  rpcCall,
+  socketPath,
+} from '../src/runner/rpc.js';
 import { HttpRequestError } from '@bloxwap/hyperliquid';
 import { asUnknownMutation } from '../src/core/trading.js';
 import { Subscriptions } from '../src/runner/subscriptions.js';
@@ -24,7 +30,13 @@ test('a busy runner answers ping independently of queued work', async () => {
     return {};
   });
   await runner.markReady();
-  const busy = rpcCall('status', {}, socketPath(dir));
+  const busy = rpcCall(
+    'status',
+    {},
+    socketPath(dir, runner.ipcSecret),
+    15_000,
+    rpcAuth(runner),
+  );
   try {
     await Promise.race([
       started,
@@ -59,7 +71,13 @@ test('a disconnected RPC caller does not cancel an already accepted command', as
   });
   try {
     await expect(
-      rpcCall('order', {}, socketPath(dir), 15),
+      rpcCall(
+        'order',
+        {},
+        socketPath(dir, runner.ipcSecret),
+        15,
+        rpcAuth(runner),
+      ),
     ).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
     expect(mutated).toBe(false);
     release();
@@ -132,7 +150,21 @@ test('RPC bounds queued work and remains responsive to health checks', async () 
     await block;
     return {};
   });
-  const socket = createConnection(socketPath(dir));
+  const socket = createConnection(socketPath(dir, runner.ipcSecret));
+  const signedStatus = (id: number) => {
+    const nonce = `nonce-${String(id).padStart(16, '0')}`;
+    return JSON.stringify({
+      jsonrpc: '2.0',
+      id,
+      method: 'status',
+      params: {
+        __auth: {
+          nonce,
+          mac: commandRequestMac(runner.ipcSecret, nonce, 'status'),
+        },
+      },
+    });
+  };
   try {
     await new Promise<void>((resolve, reject) => {
       socket.once('connect', () => {
@@ -142,26 +174,24 @@ test('RPC bounds queued work and remains responsive to health checks', async () 
       });
       socket.once('error', reject);
     });
-    socket.write(
-      JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'status', params: {} }) +
-        '\n',
-    );
+    socket.write(signedStatus(0) + '\n');
     await started;
     socket.write(
-      Array.from(
-        { length: 200 },
-        (_, i) =>
-          JSON.stringify({
-            jsonrpc: '2.0',
-            id: i + 1,
-            method: 'status',
-            params: {},
-          }) + '\n',
-      ).join(''),
+      Array.from({ length: 200 }, (_, i) => signedStatus(i + 1) + '\n').join(
+        '',
+      ),
     );
     await new Promise((r) => setTimeout(r, 30));
-    expect(await rpcCall('runner.ping', {}, socketPath(dir))).toMatchObject({
-      token: runner.info.token,
+    expect(
+      await rpcCall(
+        'runner.ping',
+        {},
+        socketPath(dir, runner.ipcSecret),
+        15_000,
+        rpcAuth(runner),
+      ),
+    ).toMatchObject({
+      pid: runner.info.pid,
     });
     release();
     await new Promise((r) => setTimeout(r, 100));
@@ -181,7 +211,13 @@ test('oversized successful mutations return a durable receipt rather than losing
   const result = { value: 'x'.repeat(1_100_000) };
   await rpcServer(runner, { pretty: false }, async () => result);
   try {
-    const receipt = (await rpcCall('cancel', {}, socketPath(dir))) as {
+    const receipt = (await rpcCall(
+      'cancel',
+      {},
+      socketPath(dir, runner.ipcSecret),
+      15_000,
+      rpcAuth(runner),
+    )) as {
       outcome: string;
       resultPath: string;
     };

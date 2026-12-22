@@ -3,14 +3,13 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
-permissions:
-  contents: read
+permissions: {}
 concurrency:
   group: agent-cli-release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   security:
-    # Release scan, parallel with build and macOS smoke.
+    # Release scan, parallel with build.
     uses: bloxwap/.github/.github/workflows/security-scan.yml@c5218cfdc6193c34372bf94d48c9a89c0e75c9c9 # v1.2.0
     permissions:
       contents: read
@@ -27,6 +26,8 @@ jobs:
     name: Candidate
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,14 +76,14 @@ jobs:
           done
       - name: Recheck tagged main ancestry before publishing
         run: node packages/agent-cli/scripts/verify-release.mjs
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: native-binaries
           path: packages/agent-cli/binaries/agent-cli-*
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: npm-package
           path: packages/agent-cli/artifacts/*
@@ -91,33 +92,36 @@ jobs:
           retention-days: 7
 
   macos-smoke:
-    # Runs in parallel with build on a Mac mini to verify both macOS binaries (native arm64
-    # and Rosetta x64) without uploading 200+ MB binaries over the Mac mini uplink.
+    # Smoke-tests the exact Darwin arm64 and x64 binaries produced by Candidate on a
+    # clean Mac mini checkout with no dependency install or preserved node_modules.
     name: macOS binary smoke
+    needs: [build]
     runs-on: [self-hosted, macOS, ARM64]
-    timeout-minutes: 20
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          clean: false
-      - name: Selective clean (preserve node_modules)
-        run: git clean -ffdx -e node_modules -e '**/node_modules'
+          clean: true
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /packages/agent-cli/scripts/binary-smoke.mjs
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           package-manager-cache: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          bun-version: '1.4.4'
-          no-cache: true
-      - run: bun install --frozen-lockfile
-      - name: Compile and smoke-test Darwin arm64 and x64 binaries in parallel
+          name: native-binaries
+          path: downloaded-binaries
+      - name: Smoke-test the exact candidate Darwin arm64 and x64 binaries in parallel
         run: |
           set -euo pipefail
-          (cd packages/agent-cli && node scripts/generate-skill.mjs && node scripts/build-binaries.mjs bun-darwin-arm64 bun-darwin-x64)
-          node packages/agent-cli/scripts/binary-smoke.mjs packages/agent-cli/binaries/agent-cli-darwin-arm64 & p1=$!
-          BLOXWAP_SMOKE_ROSETTA=1 node packages/agent-cli/scripts/binary-smoke.mjs packages/agent-cli/binaries/agent-cli-darwin-x64 & p2=$!
+          chmod +x downloaded-binaries/agent-cli-darwin-arm64 downloaded-binaries/agent-cli-darwin-x64
+          node packages/agent-cli/scripts/binary-smoke.mjs downloaded-binaries/agent-cli-darwin-arm64 & p1=$!
+          BLOXWAP_SMOKE_ROSETTA=1 node packages/agent-cli/scripts/binary-smoke.mjs downloaded-binaries/agent-cli-darwin-x64 & p2=$!
           rc=0
           wait "$p1" || rc=1
           wait "$p2" || rc=1
@@ -162,7 +166,7 @@ jobs:
               throw new Error("npm >= 11.5.1 is required for OIDC trusted publishing (got " + process.argv[1] + ")");
             }
           ' "$npm_version"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: npm-package
           path: release
@@ -186,11 +190,11 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: native-binaries
           path: release
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: npm-package
           path: release
@@ -222,7 +226,7 @@ jobs:
         with:
           bun-version: '1.4.4'
           no-cache: true
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: npm-package
           path: release

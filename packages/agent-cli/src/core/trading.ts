@@ -12,7 +12,7 @@ import {
   assertApprovalIdentity,
   type Config,
 } from './config.js';
-import type { ExchangeAdapter, Market } from './hlclient.js';
+import type { ExchangeAdapter, Market, Signer } from './hlclient.js';
 import { nextNonce } from './nonce.js';
 import { hlInfo } from './http.js';
 import { type AccountState, type OpenOrder } from '../commands/read.js';
@@ -45,8 +45,15 @@ export interface TradingServices {
 }
 export async function tradingServices(
   config: Config,
+  options: { signerOverride?: Signer; allowRevokedRunner?: boolean } = {},
 ): Promise<TradingServices> {
+  if (!options.allowRevokedRunner && activeRunner?.config.revoked)
+    throw new AgentCliError(
+      'AGENT_NOT_APPROVED',
+      'Runner agent was revoked; rotate or restart the runner before trading',
+    );
   if (
+    !options.allowRevokedRunner &&
     activeRunner &&
     (activeRunner.config.network !== config.network ||
       activeRunner.config.masterAddress?.toLowerCase() !==
@@ -61,6 +68,7 @@ export async function tradingServices(
       'Runner signer belongs to a different approval identity; restart the runner',
     );
   const signer =
+    options.signerOverride ??
     activeRunner?.signer ??
     (await (await import('../wallet/signer.js')).openSigner(config));
   const { createClients } = await import('./hlclient.js');
@@ -197,6 +205,13 @@ export async function checkRisk(
   const priceUnits = parseUsdc(intent.price, 18);
   let valuationPrice = midUnits > priceUnits ? mid : intent.price;
   let valuationUnits = midUnits > priceUnits ? midUnits : priceUnits;
+  if (intent.triggerPrice) {
+    const triggerUnits = parseUsdc(intent.triggerPrice, 18);
+    if (triggerUnits > valuationUnits) {
+      valuationUnits = triggerUnits;
+      valuationPrice = intent.triggerPrice;
+    }
+  }
   const position = state.assetPositions.find(
     (p) => p.position.coin === intent.coin,
   )?.position;
@@ -211,6 +226,13 @@ export async function checkRisk(
     if (limitUnits > valuationUnits) {
       valuationUnits = limitUnits;
       valuationPrice = order.limitPx;
+    }
+    if (order.triggerPx) {
+      const triggerUnits = parseUsdc(order.triggerPx, 18);
+      if (triggerUnits > valuationUnits) {
+        valuationUnits = triggerUnits;
+        valuationPrice = order.triggerPx;
+      }
     }
     if (order.side === 'B') buys += parseUsdc(order.sz, 18);
     else if (order.side === 'A') sells += parseUsdc(order.sz, 18);

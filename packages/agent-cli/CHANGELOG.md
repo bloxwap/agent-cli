@@ -1,5 +1,19 @@
 # @bloxwap/agent-cli
 
+## 0.6.2
+
+### Patch Changes
+
+- Security hardening, dependency updates, and release publication reliability fixes:
+
+  - Enforce mutual HMAC authentication on runner JSON-RPC (`runner.ping` challenge-response before sending command payloads), require a valid live `runner.pid` with a per-session secret before routing to IPC, use secret-derived unguessable Windows named pipe names, refuse unauthenticated/unrestricted Windows pipe startup by default, and add explicit `--direct` (`BLOXWAP_DIRECT=1`) direct mode.
+  - Prevent `agent-cli init` from clearing local revocation (`revoked: true`), clear `eoaKeyRef` immediately during step 1 of `revoke`, and refuse fallback `openSigner()` while an active runner is marked revoked.
+  - Include `triggerPrice` and resting `order.triggerPx` in risk exposure valuation (`maxNotional` / `maxPositionNotional`) and require `reduceOnly: true` for market (`isMarket: true`) TP/SL trigger orders.
+  - Strictly validate Relay funding signature payloads (`signatureKind === 'eip712'`, deny Hyperliquid custody domains/types and chain `1337`, bind `domain.chainId` to `originChainId`, bound ERC-20/Permit2 token and amount) and verify the recovered EIP-712 signer matches `deposit.recipient` before submission.
+  - Block HTTP 3xx redirects (`redirect: 'error'`) in `jsonRequest` and enforce leading-slash + Relay API path prefix checks on signature `post` and `check` endpoints.
+  - Replace dynamic `new Function` evaluation of `bun.lock` with a strict data-only JSONC parser in release and HIG verification scripts, and harden npm publication verification with `--prefer-online`, fresh registry cache, fail-fast integrity mismatch handling, and extended propagation retries.
+  - Update dependencies (`@bloxwap/hyperliquid`, `@scure/bip39`, `ws`, `viem`, `vitest`, `oxlint`, `prettier`, `typescript`, `tsrs`, `next`, `fumadocs-*`, `tailwindcss`, `playwright`, `@changesets/cli`) with 0 OSV advisories.
+
 ## 0.6.1
 
 ### Patch Changes

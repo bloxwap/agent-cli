@@ -21,7 +21,7 @@ import { intentForFill } from '../src/core/audit.js';
 import { auditedAction } from '../src/core/audit.js';
 import { EventStore, readEvents } from '../src/runner/events.js';
 import { Runner } from '../src/runner/lifecycle.js';
-import { rpcServer, rpcCall, socketPath } from '../src/runner/rpc.js';
+import { rpcAuth, rpcServer, rpcCall, socketPath } from '../src/runner/rpc.js';
 import { placeOrder, orderSchema } from '../src/commands/order.js';
 import { modifyOrders, modifySchema } from '../src/commands/modify.js';
 import { cancelOrders, cancelSchema } from '../src/commands/cancel.js';
@@ -237,7 +237,9 @@ test('a live runner rejects an order after config mode flips to paper', async ()
           price: '20000',
           __context: { mode: 'live', configPath: path, network: 'testnet' },
         },
-        socketPath(dir),
+        socketPath(dir, runner.ipcSecret),
+        15_000,
+        rpcAuth(runner),
       ),
     ).rejects.toMatchObject({ code: 'CONFIG_INVALID' });
   } finally {
