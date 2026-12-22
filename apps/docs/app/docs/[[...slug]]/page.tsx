@@ -1,6 +1,7 @@
 import { notFound } from 'next/navigation';
 import { DocsBody, DocsDescription, DocsPage, DocsTitle, EditOnGitHub } from 'fumadocs-ui/layouts/docs/page';
 import { SiteFooter } from '@/components/site-footer';
+import { DocsContainer } from '@/components/docs-container';
 import { source } from '@/lib/source';
 import { getMDXComponents } from '@/mdx-components';
 import { repository } from '@/lib/site';
@@ -11,7 +12,7 @@ export default async function Page({ params }: { params: Promise<{ slug?: string
   const page = source.getPage(slug);
   if (!page) notFound();
   const MDX = page.data.body;
-  return <DocsPage id="main-content" tabIndex={-1} toc={page.data.toc} full={page.data.full} footer={{ className: 'page-nav', children: <SiteFooter /> }}>
+  return <DocsPage id="main-content" tabIndex={-1} toc={page.data.toc} full={page.data.full} slots={{ container: DocsContainer }} footer={{ className: 'page-nav', children: <SiteFooter /> }}>
     <DocsTitle>{page.data.title}</DocsTitle>
     <DocsDescription>{page.data.description}</DocsDescription>
     <DocsBody><MDX components={getMDXComponents()} /></DocsBody>
