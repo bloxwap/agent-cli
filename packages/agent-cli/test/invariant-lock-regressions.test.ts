@@ -91,17 +91,28 @@ test('simultaneous contenders serialize and an old live holder is never evicted'
     ),
   );
   expect(maximum).toBe(1);
+  // Keep createdAt >= this process's real start time so Linux /proc/<pid>/stat
+  // PID-reuse detection recognizes a live holder, then advance Date.now() so
+  // the lock is far older than staleMs / LOCK_STALE_MS.
+  const realDateNow = Date.now.bind(Date);
   await writeFile(
     path,
     JSON.stringify({
       pid: process.pid,
-      createdAt: Date.now() - 1_000_000,
+      createdAt: realDateNow(),
       token: 'live',
     }),
   );
-  await expect(
-    withFileLock(path, async () => {}, { staleMs: 25 }),
-  ).rejects.toMatchObject({ code: 'INTERNAL' });
+  const nowSpy = vi
+    .spyOn(Date, 'now')
+    .mockImplementation(() => realDateNow() + 1_000_000);
+  try {
+    await expect(
+      withFileLock(path, async () => {}, { staleMs: 25 }),
+    ).rejects.toMatchObject({ code: 'INTERNAL' });
+  } finally {
+    nowSpy.mockRestore();
+  }
 });
 
 test('stale locks from dead processes are recovered', async () => {

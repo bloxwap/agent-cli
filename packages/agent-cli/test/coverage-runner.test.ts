@@ -33,7 +33,10 @@ import {
 } from '../src/runner/lifecycle.js';
 import {
   MAX_RPC_BYTES,
+  commandRequestMac,
+  pingResponseMac,
   routeToRunner,
+  rpcAuth,
   rpcCall,
   rpcServer,
   socketPath,
@@ -517,18 +520,28 @@ describe('runner/lifecycle coverage', () => {
     setActiveRunner(undefined);
 
     // Startup timeout (> STARTUP_TIMEOUT_MS) -> unresponsive
+    // Keep startedAt >= this process's real start time so Linux /proc/<pid>/stat
+    // PID-reuse detection does not treat process.pid as a recycled PID.
+    const realDateNow = Date.now.bind(Date);
     await writeFile(
       pidPath,
       JSON.stringify({
         ...validRecord,
         ready: false,
-        startedAt: Date.now() - 60_000,
+        startedAt: realDateNow(),
       }),
     );
-    expect(await runningInfo(pidPath)).toMatchObject({
-      ready: false,
-      status: 'unresponsive',
-    });
+    const nowSpy = vi
+      .spyOn(Date, 'now')
+      .mockImplementation(() => realDateNow() + 60_000);
+    try {
+      expect(await runningInfo(pidPath)).toMatchObject({
+        ready: false,
+        status: 'unresponsive',
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
 
     // Ready runner with mismatched ping token -> unresponsive
     const pingRunner = new Runner(migrate({}), dir);
@@ -727,14 +740,24 @@ describe('runner/lifecycle coverage', () => {
 });
 
 describe('runner/rpc coverage', () => {
-  test('socketPath returns Windows named pipe when process.platform is win32', () => {
+  test('socketPath returns secret-bound Windows named pipe when process.platform is win32', () => {
     const desc = Object.getOwnPropertyDescriptor(process, 'platform');
     Object.defineProperty(process, 'platform', {
       value: 'win32',
       configurable: true,
     });
     try {
-      expect(socketPath('/tmp/demo')).toMatch(/^\\\\\.\\pipe\\bloxwap-[0-9a-f]{24}$/);
+      expect(() => socketPath('/tmp/demo')).toThrow(
+        /Windows runner IPC requires a per-session secret/,
+      );
+      const secretA = 'a'.repeat(64);
+      const secretB = 'b'.repeat(64);
+      expect(socketPath('/tmp/demo', secretA)).toMatch(
+        /^\\\\\.\\pipe\\bloxwap-[0-9a-f]{32}$/,
+      );
+      expect(socketPath('/tmp/demo', secretA)).not.toBe(
+        socketPath('/tmp/demo', secretB),
+      );
     } finally {
       if (desc) Object.defineProperty(process, 'platform', desc);
     }
@@ -760,7 +783,9 @@ describe('runner/rpc coverage', () => {
     const r2 = new Runner(migrate({}), dirStale);
     await rpcServer(r2, { pretty: false }, async () => ({ ok: true }));
     try {
-      expect(await rpcCall('status', {}, staleSock)).toEqual({ ok: true });
+      expect(
+        await rpcCall('status', {}, staleSock, 15_000, rpcAuth(r2)),
+      ).toEqual({ ok: true });
     } finally {
       await r2.shutdown();
     }
@@ -774,6 +799,7 @@ describe('runner/rpc coverage', () => {
     await saveConfig(migrate({ mode: 'paper' }), cfgPath);
 
     const paperRunner = new Runner(migrate({ mode: 'paper' }), dir);
+    const auth = rpcAuth(paperRunner);
     // Temporarily register a strict test command in `commands` and remove `revoke` if present
     const prevStatus = commands.get('status');
     const prevRevoke = commands.get('revoke');
@@ -785,7 +811,7 @@ describe('runner/rpc coverage', () => {
     commands.delete('revoke');
 
     await rpcServer(paperRunner, { pretty: false, configPath: cfgPath });
-    const path = socketPath(dir);
+    const path = socketPath(dir, paperRunner.ipcSecret);
     try {
       // Invalid JSON (SyntaxError path)
       const sendRaw = (payload: string) =>
@@ -815,18 +841,20 @@ describe('runner/rpc coverage', () => {
 
       // Caller mode mismatch against paper runner (also exercises pinned === 'paper')
       await expect(
-        rpcCall('status', { __context: { mode: 'live' } }, path),
+        rpcCall('status', { __context: { mode: 'live' } }, path, 15_000, auth),
       ).rejects.toMatchObject({ code: 'CONFIG_INVALID' });
 
       // Unavailable method (!command && !execute)
-      await expect(rpcCall('revoke', {}, path)).rejects.toMatchObject({
+      await expect(
+        rpcCall('revoke', {}, path, 15_000, auth),
+      ).rejects.toMatchObject({
         code: 'CONFIG_INVALID',
         message: 'Unavailable method',
       });
 
       // Invalid runner input (command.schema.safeParse fails)
       await expect(
-        rpcCall('status', { requiredFlag: 'nope' }, path),
+        rpcCall('status', { requiredFlag: 'nope' }, path, 15_000, auth),
       ).rejects.toMatchObject({
         code: 'CONFIG_INVALID',
         message: 'Invalid runner input',
@@ -840,7 +868,9 @@ describe('runner/rpc coverage', () => {
         execute: async (input) => input,
       });
       try {
-        expect(await rpcCall('config.get', {}, path)).toEqual({
+        expect(
+          await rpcCall('config.get', {}, path, 15_000, auth),
+        ).toEqual({
           args: ['get'],
         });
       } finally {
@@ -862,7 +892,7 @@ describe('runner/rpc coverage', () => {
       await rm(cfgDir, { recursive: true, force: true });
       await writeFile(cfgDir, 'now-a-file');
       await expect(
-        rpcCall('status', { requiredFlag: true }, path),
+        rpcCall('status', { requiredFlag: true }, path, 15_000, auth),
       ).rejects.toMatchObject({ code: 'INTERNAL' });
 
       // Restore cfgDir so runner.shutdown passes fingerprint check
@@ -878,7 +908,9 @@ describe('runner/rpc coverage', () => {
         await origShutdown();
         resolveShutdown();
       });
-      expect(await rpcCall('runner.shutdown', {}, path)).toEqual({
+      expect(
+        await rpcCall('runner.shutdown', {}, path, 15_000, auth),
+      ).toEqual({
         stopping: true,
       });
       await shutdownDone;
@@ -894,6 +926,7 @@ describe('runner/rpc coverage', () => {
     // 1. Stopping rejects both new connections and already-queued requests
     const dirStop = await makeDir('bloxwap-rpc-stop-');
     const rStop = new Runner(migrate({}), dirStop);
+    const stopAuth = rpcAuth(rStop);
     let entered!: () => void;
     let release!: () => void;
     const started = new Promise<void>((r) => (entered = r));
@@ -903,8 +936,8 @@ describe('runner/rpc coverage', () => {
       await hold;
       return { ok: true };
     });
-    const pStop = socketPath(dirStop);
-    const req1 = rpcCall('status', {}, pStop);
+    const pStop = socketPath(dirStop, rStop.ipcSecret);
+    const req1 = rpcCall('status', {}, pStop, 15_000, stopAuth);
     let shuttingDown: Promise<void> | undefined;
     try {
       await Promise.race([
@@ -916,14 +949,24 @@ describe('runner/rpc coverage', () => {
       // Queue a second request behind req1 via raw socket (stopping error responds with id: null)
       let req2Sent!: () => void;
       const req2Written = new Promise<void>((r) => (req2Sent = r));
+      const req2Nonce = '0123456789abcdef0123456789abcdef';
       const req2Raw = new Promise<string>((resolve, reject) => {
         const s = createConnection(pStop);
         let buf = '';
         s.setEncoding('utf8');
         s.once('connect', () => {
           s.write(
-            JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'status', params: {} }) +
-              '\n',
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: 2,
+              method: 'status',
+              params: {
+                __auth: {
+                  nonce: req2Nonce,
+                  mac: commandRequestMac(rStop.ipcSecret, req2Nonce, 'status'),
+                },
+              },
+            }) + '\n',
             () => req2Sent(),
           );
         });
@@ -960,6 +1003,7 @@ describe('runner/rpc coverage', () => {
     // 2. Oversized responses & errors + receipt persistence failure + destroyed sockets
     const dirBig = await makeDir('bloxwap-rpc-big-');
     const rBig = new Runner(migrate({}), dirBig);
+    const bigAuth = rpcAuth(rBig);
     const huge = 'x'.repeat(1_100_000);
     const hugeErr = 'q '.repeat(300_000);
     let mode:
@@ -971,12 +1015,16 @@ describe('runner/rpc coverage', () => {
       | 'err-nonrouted-no-outcome'
       | 'err-destroyed' = 'non-mutation-big';
     let releaseSlow: (() => void) | undefined;
+    let enteredSlow: (() => void) | undefined;
 
     await rpcServer(rBig, { pretty: false }, async () => {
       if (mode === 'non-mutation-big') return { huge };
       if (mode === 'mutation-big-fail') return { huge };
       if (mode === 'mutation-big-destroyed') {
-        await new Promise<void>((r) => (releaseSlow = r));
+        await new Promise<void>((r) => {
+          releaseSlow = r;
+          enteredSlow?.();
+        });
         return { huge };
       }
       if (mode === 'err-with-outcome')
@@ -988,22 +1036,27 @@ describe('runner/rpc coverage', () => {
         throw new AgentCliError('UPSTREAM_ERROR', 'big err 2', { hugeErr });
       if (mode === 'err-nonrouted-no-outcome')
         throw new AgentCliError('UPSTREAM_ERROR', 'big err 3', { hugeErr });
-      await new Promise<void>((r) => (releaseSlow = r));
+      await new Promise<void>((r) => {
+        releaseSlow = r;
+        enteredSlow?.();
+      });
       throw new AgentCliError('UPSTREAM_ERROR', 'late err');
     });
 
-    const pBig = socketPath(dirBig);
+    const pBig = socketPath(dirBig, rBig.ipcSecret);
     try {
       // Oversized non-mutation response -> CONFIG_INVALID
       mode = 'non-mutation-big';
-      await expect(rpcCall('status', {}, pBig)).rejects.toMatchObject({
+      await expect(
+        rpcCall('status', {}, pBig, 15_000, bigAuth),
+      ).rejects.toMatchObject({
         code: 'CONFIG_INVALID',
       });
 
       // Oversized error with details.outcome & writable results dir -> saved=true
       mode = 'err-with-outcome';
       await expect(
-        rpcCall('order', { cloid: '0x1' }, pBig),
+        rpcCall('order', { cloid: '0x1' }, pBig, 15_000, bigAuth),
       ).rejects.toMatchObject({
         code: 'UPSTREAM_ERROR',
         details: { outcome: 'partial', cloid: '0x1', resultPath: expect.any(String) },
@@ -1011,22 +1064,32 @@ describe('runner/rpc coverage', () => {
 
       // Oversized error on non-routed command ('config') without details.outcome -> outcome: undefined
       mode = 'err-nonrouted-no-outcome';
-      await expect(rpcCall('config.get', {}, pBig)).rejects.toMatchObject({
+      await expect(
+        rpcCall('config.get', {}, pBig, 15_000, bigAuth),
+      ).rejects.toMatchObject({
         code: 'UPSTREAM_ERROR',
         details: { resultPath: expect.any(String) },
       });
 
       // Destroyed socket during oversized mutation response -> !socket.destroyed false at L273
       mode = 'mutation-big-destroyed';
-      const timedOut1 = rpcCall('cancel', {}, pBig, 10);
-      await expect(timedOut1).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+      let slowReady = new Promise<void>((r) => (enteredSlow = r));
+      const timedOut1 = expect(
+        rpcCall('cancel', {}, pBig, 50, bigAuth),
+      ).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+      await slowReady;
+      await timedOut1;
       releaseSlow?.();
       await new Promise((r) => setTimeout(r, 5));
 
       // Destroyed socket during error -> !socket.destroyed false at L331
       mode = 'err-destroyed';
-      const timedOut2 = rpcCall('status', {}, pBig, 10);
-      await expect(timedOut2).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+      slowReady = new Promise<void>((r) => (enteredSlow = r));
+      const timedOut2 = expect(
+        rpcCall('status', {}, pBig, 50, bigAuth),
+      ).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+      await slowReady;
+      await timedOut2;
       releaseSlow?.();
       await new Promise((r) => setTimeout(r, 5));
 
@@ -1038,7 +1101,7 @@ describe('runner/rpc coverage', () => {
       // Oversized mutation receipt persistence failure -> INTERNAL receiptUnavailable
       mode = 'mutation-big-fail';
       await expect(
-        rpcCall('order', { cloid: '0x2' }, pBig),
+        rpcCall('order', { cloid: '0x2' }, pBig, 15_000, bigAuth),
       ).rejects.toMatchObject({
         code: 'INTERNAL',
         details: { outcome: 'accepted', cloid: '0x2', receiptUnavailable: true },
@@ -1047,7 +1110,7 @@ describe('runner/rpc coverage', () => {
       // Oversized error on routed command without details.outcome & unwritable results -> saved=false, outcome:'unknown'
       mode = 'err-routed-no-outcome';
       await expect(
-        rpcCall('order', { cloid: '0x3' }, pBig),
+        rpcCall('order', { cloid: '0x3' }, pBig, 15_000, bigAuth),
       ).rejects.toMatchObject({
         code: 'UPSTREAM_ERROR',
         details: { outcome: 'unknown', cloid: '0x3', receiptUnavailable: true },
@@ -1131,55 +1194,99 @@ describe('runner/rpc coverage', () => {
       await routeToRunner('order', {}, { pretty: false, configPath: paperCfg }),
     ).toEqual({ routed: false });
 
-    // Raw server at default socketPath() to test default configPath and NETWORK_ERROR branches
+    // Authenticated mock server + valid runner.pid at stateDir() to test default configPath and NETWORK_ERROR branches
     await mkdir(stateDir(), { recursive: true, mode: 0o700 });
     await saveConfig(migrate({ mode: 'live' }), join(stateDir(), 'config.json'));
-    const path = socketPath();
+    const routeSecret = 'c'.repeat(64);
+    const routeToken = 'route-test-token';
+    const pidFile = runnerPidPath('live');
+    await writeFile(
+      pidFile,
+      JSON.stringify({
+        pid: process.pid,
+        startedAt: Date.now(),
+        network: 'testnet',
+        ready: true,
+        token: routeToken,
+        secret: routeSecret,
+      }),
+    );
+    const path = socketPath(stateDir(), routeSecret);
     await unlink(path).catch(() => {});
 
     let replyMode: 'eof' | 'net-obj' | 'net-prim' | 'ok' = 'ok';
     const srv = createServer((socket) => {
-      socket.once('data', () => {
-        if (replyMode === 'eof') {
-          socket.end();
-        } else if (replyMode === 'net-obj') {
-          socket.write(
-            JSON.stringify({
-              jsonrpc: '2.0',
-              id: 1,
-              error: {
-                code: -32000,
-                message: 'upstream net err',
-                data: {
-                  code: 'NETWORK_ERROR',
+      let buf = '';
+      socket.setEncoding('utf8');
+      socket.on('data', (chunk) => {
+        buf += chunk;
+        let nl: number;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          const req = JSON.parse(buf.slice(0, nl)) as {
+            id: unknown;
+            method: string;
+            params: { nonce?: string };
+          };
+          buf = buf.slice(nl + 1);
+          if (req.method === 'runner.ping') {
+            socket.write(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: req.id,
+                result: {
+                  pid: process.pid,
+                  proof: pingResponseMac(
+                    routeSecret,
+                    req.params.nonce!,
+                    routeToken,
+                    process.pid,
+                  ),
+                },
+              }) + '\n',
+            );
+            continue;
+          }
+          if (replyMode === 'eof') {
+            socket.end();
+          } else if (replyMode === 'net-obj') {
+            socket.write(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: 1,
+                error: {
+                  code: -32000,
                   message: 'upstream net err',
-                  details: { cloid: '0xfrom-details' },
-                  retryable: true,
+                  data: {
+                    code: 'NETWORK_ERROR',
+                    message: 'upstream net err',
+                    details: { cloid: '0xfrom-details' },
+                    retryable: true,
+                  },
                 },
-              },
-            }) + '\n',
-          );
-        } else if (replyMode === 'net-prim') {
-          socket.write(
-            JSON.stringify({
-              jsonrpc: '2.0',
-              id: 1,
-              error: {
-                code: -32000,
-                message: 'primitive details',
-                data: {
-                  code: 'NETWORK_ERROR',
+              }) + '\n',
+            );
+          } else if (replyMode === 'net-prim') {
+            socket.write(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: 1,
+                error: {
+                  code: -32000,
                   message: 'primitive details',
-                  details: 'not-an-object',
-                  retryable: true,
+                  data: {
+                    code: 'NETWORK_ERROR',
+                    message: 'primitive details',
+                    details: 'not-an-object',
+                    retryable: true,
+                  },
                 },
-              },
-            }) + '\n',
-          );
-        } else {
-          socket.write(
-            JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true } }) + '\n',
-          );
+              }) + '\n',
+            );
+          } else {
+            socket.write(
+              JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true } }) + '\n',
+            );
+          }
         }
       });
     });
@@ -1249,6 +1356,7 @@ describe('runner/rpc coverage', () => {
     } finally {
       await new Promise<void>((res) => srv.close(() => res()));
       await unlink(path).catch(() => {});
+      await unlink(pidFile).catch(() => {});
     }
   });
 });

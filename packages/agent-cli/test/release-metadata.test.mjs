@@ -1,5 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
-import { verifyReleaseMetadata } from '../scripts/release-metadata.mjs';
+import {
+  parseJsonc,
+  verifyReleaseMetadata,
+} from '../scripts/release-metadata.mjs';
 
 const candidate = () => ({
   manifest: {
@@ -69,5 +75,25 @@ describe('release metadata gate', () => {
     const fixture = candidate();
     fixture.manifest.repository.url = 'git+https://github.com/other/repo.git';
     expect(() => verifyReleaseMetadata(fixture)).toThrow('provenance source');
+  });
+  test('parseJsonc parses comments, URLs, trailing commas, and bun.lock without evaluating JavaScript', () => {
+    const parsed = parseJsonc(`{
+      // line comment
+      "url": "https://registry.npmjs.org/@bloxwap/agent-cli/-/agent-cli-0.6.1.tgz",
+      /* block comment */
+      "list": [1, 2, "/* keep */ // keep",],
+    }`);
+    expect(parsed).toEqual({
+      url: 'https://registry.npmjs.org/@bloxwap/agent-cli/-/agent-cli-0.6.1.tgz',
+      list: [1, 2, '/* keep */ // keep'],
+    });
+    expect(() =>
+      parseJsonc('(() => ({ workspaces: { "packages/agent-cli": { version: "0.0.0" } } }))()'),
+    ).toThrow(SyntaxError);
+    const repoRoot = resolve(
+      fileURLToPath(new URL('../../..', import.meta.url)),
+    );
+    const lock = parseJsonc(readFileSync(resolve(repoRoot, 'bun.lock'), 'utf8'));
+    expect(typeof lock.workspaces['packages/agent-cli'].version).toBe('string');
   });
 });

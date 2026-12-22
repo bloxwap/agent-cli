@@ -87,7 +87,13 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   };
 });
 
-import { MAX_RPC_BYTES, rpcServer } from '../src/runner/rpc.js';
+import {
+  MAX_RPC_BYTES,
+  commandRequestMac,
+  pingRequestMac,
+  pingResponseMac,
+  rpcServer,
+} from '../src/runner/rpc.js';
 import { readEvents } from '../src/runner/events.js';
 import { Runner } from '../src/runner/lifecycle.js';
 import { migrate } from '../src/core/config.js';
@@ -105,20 +111,28 @@ afterEach(async () => {
 });
 
 describe('runner/rpc and runner/events low-level mock edge cases', () => {
-  test('rpcServer skips POSIX socket cleanup/chmod on win32', async () => {
+  test('rpcServer rejects win32 by default and skips POSIX socket cleanup/chmod when BLOXWAP_ALLOW_WINDOWS_PIPE=1', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'bloxwap-rpc-win32-'));
     tempDirs.push(dir);
     hooks.useFakeServer = true;
     const desc = Object.getOwnPropertyDescriptor(process, 'platform');
+    const prevAllow = process.env.BLOXWAP_ALLOW_WINDOWS_PIPE;
+    delete process.env.BLOXWAP_ALLOW_WINDOWS_PIPE;
     Object.defineProperty(process, 'platform', {
       value: 'win32',
       configurable: true,
     });
     const runner = new Runner(migrate({}), dir);
     try {
+      await expect(
+        rpcServer(runner, { pretty: false }, async () => ({ ok: true })),
+      ).rejects.toMatchObject({ code: 'POLICY_REJECTED' });
+      process.env.BLOXWAP_ALLOW_WINDOWS_PIPE = '1';
       await rpcServer(runner, { pretty: false }, async () => ({ ok: true }));
       await runner.shutdown();
     } finally {
+      if (prevAllow === undefined) delete process.env.BLOXWAP_ALLOW_WINDOWS_PIPE;
+      else process.env.BLOXWAP_ALLOW_WINDOWS_PIPE = prevAllow;
       if (desc) Object.defineProperty(process, 'platform', desc);
     }
   });
@@ -163,16 +177,33 @@ describe('runner/rpc and runner/events low-level mock edge cases', () => {
         pingSock.written.push(chunk);
         return true;
       };
+      const pingNonce = '0123456789abcdef0123456789abcdef';
       onConn(pingSock as unknown as Socket);
       pingSock.emit(
         'data',
-        JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'runner.ping', params: {} }) + '\n',
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 7,
+          method: 'runner.ping',
+          params: {
+            nonce: pingNonce,
+            auth: pingRequestMac(runner.ipcSecret, pingNonce),
+          },
+        }) + '\n',
       );
       await new Promise((r) => setTimeout(r, 20));
       expect(pingSock.written).toHaveLength(1);
       expect(JSON.parse(pingSock.written[0])).toMatchObject({
         id: 7,
-        result: { token: runner.info.token, pid: runner.info.pid },
+        result: {
+          pid: runner.info.pid,
+          proof: pingResponseMac(
+            runner.ipcSecret,
+            pingNonce,
+            runner.info.token,
+            runner.info.pid,
+          ),
+        },
       });
       pingSock.destroy();
 
@@ -181,10 +212,21 @@ describe('runner/rpc and runner/events low-level mock edge cases', () => {
       brokenWriteSock.writeImpl = () => {
         throw new Error('socket write exploded');
       };
+      const brokenNonce = 'abcdef0123456789abcdef0123456789';
       onConn(brokenWriteSock as unknown as Socket);
       brokenWriteSock.emit(
         'data',
-        JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'status', params: {} }) + '\n',
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 8,
+          method: 'status',
+          params: {
+            __auth: {
+              nonce: brokenNonce,
+              mac: commandRequestMac(runner.ipcSecret, brokenNonce, 'status'),
+            },
+          },
+        }) + '\n',
       );
       await new Promise((r) => setTimeout(r, 20));
       expect(brokenWriteSock.destroyed).toBe(true);
@@ -211,11 +253,22 @@ describe('runner/rpc and runner/events low-level mock edge cases', () => {
       // 6. Error after socket is already destroyed skips catch-block socket.write (!socket.destroyed === false)
       //    and new connection while stopping === true is destroyed immediately
       const lateErrSock = new MockSocket();
+      const lateNonce = 'fedcba9876543210fedcba9876543210';
       onConn(lateErrSock as unknown as Socket);
       shouldBlockAndFail = true;
       lateErrSock.emit(
         'data',
-        JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'status', params: {} }) + '\n',
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 9,
+          method: 'status',
+          params: {
+            __auth: {
+              nonce: lateNonce,
+              mac: commandRequestMac(runner.ipcSecret, lateNonce, 'status'),
+            },
+          },
+        }) + '\n',
       );
       await new Promise((r) => setTimeout(r, 15));
       lateErrSock.destroy();

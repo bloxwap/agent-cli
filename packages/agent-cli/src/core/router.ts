@@ -11,6 +11,7 @@ export interface Context {
   configPath?: string;
   network?: 'mainnet' | 'testnet';
   paper?: boolean;
+  direct?: boolean;
   pretty: boolean;
   runner?: boolean;
   streaming?: boolean;
@@ -147,6 +148,10 @@ export async function dispatch(argv: string[], stdin = '') {
         context.paper = false;
         continue;
       }
+      if (arg === '--direct') {
+        context.direct = true;
+        continue;
+      }
       if (arg === '--json') {
         Object.assign(input, parseJsonObject(argv[++i]));
         continue;
@@ -204,6 +209,7 @@ export async function dispatch(argv: string[], stdin = '') {
               '--pretty',
               '--paper',
               '--live',
+              '--direct',
             ],
           },
           mode,

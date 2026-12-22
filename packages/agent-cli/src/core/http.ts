@@ -11,11 +11,21 @@ export async function jsonRequest(
       method: body === undefined ? 'GET' : 'POST',
       headers: { 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: 'error',
       signal: AbortSignal.timeout(15_000),
     });
   } catch (error) {
     throw mapNetworkError(error);
   }
+  if (
+    response.redirected ||
+    (response.status >= 300 && response.status < 400)
+  )
+    throw new AgentCliError(
+      'POLICY_REJECTED',
+      'HTTP redirects are forbidden on API requests',
+      { status: response.status },
+    );
   let data: unknown;
   try {
     data = await response.json();

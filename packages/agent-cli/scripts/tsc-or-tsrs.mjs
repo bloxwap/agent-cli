@@ -7,9 +7,10 @@
 // unchanged. Lives in packages/agent-cli so CI path filters (docs.yml) see edits to it.
 // Only used for type checking here; tsup/esbuild still bundles the CLI.
 import { spawnSync } from 'node:child_process';
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import fs from 'node:fs';
+import module, { createRequire } from 'node:module';
+import path, { dirname, join } from 'node:path';
+import url, { pathToFileURL } from 'node:url';
 
 const require = createRequire(join(process.cwd(), 'package.json'));
 const args = process.argv.slice(2);
@@ -25,7 +26,7 @@ async function tsrsEntry() {
   // tsrs's own resolver (platform package, glibc/musl detection, TSRS_BINARY) throws when this
   // platform has no binary installed.
   const { default: getExePath } = await import(pathToFileURL(join(dirname(entry), '..', 'lib', 'getExePath.js')).href);
-  getExePath();
+  getExePath({ fs, module, path, url });
   return entry;
 }
 

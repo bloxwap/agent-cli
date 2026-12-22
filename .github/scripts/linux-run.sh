@@ -20,7 +20,7 @@ if [ -z "${LINUX_HOST_DIR:-}" ]; then
   exit 1
 fi
 
-script_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+script_dir=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
 # shellcheck disable=SC1091
 . "$script_dir/ensure-colima.sh"
 

@@ -5,6 +5,7 @@ export interface RiskIntent {
   coin: string;
   size: string;
   price: string;
+  triggerPrice?: string;
   valuationPrice?: string;
   side: 'buy' | 'sell';
   leverage: number;
@@ -52,10 +53,16 @@ export function evaluateRisk(
       Math.min(config.limits.maxLeverage ?? Infinity, state.marketMaxLeverage),
     );
   const size = decimal(intent.size),
-    price = decimal(intent.price);
-  if (size <= 0n || price <= 0n)
+    price = decimal(intent.price),
+    triggerPrice = intent.triggerPrice ? decimal(intent.triggerPrice) : 0n;
+  if (
+    size <= 0n ||
+    price <= 0n ||
+    (intent.triggerPrice !== undefined && triggerPrice <= 0n)
+  )
     fail('positive size/price', intent.size, intent.price);
-  const valuation = decimal(intent.valuationPrice ?? intent.price);
+  let valuation = decimal(intent.valuationPrice ?? intent.price);
+  if (triggerPrice > valuation) valuation = triggerPrice;
   const notional = (size * valuation) / scale;
   const signed = intent.side === 'buy' ? size : -size;
   const position = decimal(state.positionSize);

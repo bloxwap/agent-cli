@@ -44,7 +44,12 @@ import '../src/commands/market.js';
 import { dispatch, setRouting } from '../src/core/router.js';
 import { saveConfig, migrate } from '../src/core/config.js';
 import { activeRunner, setActiveRunner } from '../src/runner/lifecycle.js';
-import { rpcCall, socketPath, routeToRunner } from '../src/runner/rpc.js';
+import {
+  rpcAuth,
+  rpcCall,
+  socketPath,
+  routeToRunner,
+} from '../src/runner/rpc.js';
 import { readAudit, verifyAudit } from '../src/core/audit.js';
 let path: string;
 let master: ReturnType<typeof privateKeyToAccount>;
@@ -298,7 +303,15 @@ test('mocked full account lifecycle through real CLI router, SDK and runner RPC'
     wsState: 'connected',
   });
   expect(activeRunner?.signer?.address).toBe(agent.address);
-  expect(await rpcCall('balance', {}, socketPath())).toMatchObject({
+  expect(
+    await rpcCall(
+      'balance',
+      {},
+      socketPath(undefined, activeRunner!.ipcSecret),
+      15_000,
+      rpcAuth(activeRunner!),
+    ),
+  ).toMatchObject({
     accountValue: '10',
   });
   const placed = await command('order', {

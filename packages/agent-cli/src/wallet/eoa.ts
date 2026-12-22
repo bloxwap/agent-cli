@@ -34,6 +34,15 @@ export async function prepareEoaAgent(
 ) {
   const account = await eoaAccount(config, keyRef);
   if (
+    config.revoked &&
+    config.agentAddress &&
+    account.address.toLowerCase() === config.agentAddress.toLowerCase()
+  )
+    throw new AgentCliError(
+      'AGENT_NOT_APPROVED',
+      'Revoked EOA agent cannot be re-initialized; supply a new distinct eoaKeyRef',
+    );
+  if (
     config.approved &&
     config.agentAddress &&
     account.address.toLowerCase() !== config.agentAddress.toLowerCase()

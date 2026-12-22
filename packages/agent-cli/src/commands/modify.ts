@@ -117,12 +117,24 @@ async function modifyLocked(
       request.price ?? original.limitPx,
       market.szDecimals,
     );
+    const triggerIsMarket =
+      Boolean(original.isTrigger) && /market/i.test(original.orderType!);
+    if (original.isTrigger && triggerIsMarket && !original.reduceOnly)
+      throw new AgentCliError(
+        'POLICY_REJECTED',
+        'Market trigger orders must be reduceOnly',
+        { limit: 'reduceOnly' },
+      );
+    const triggerPrice = original.isTrigger
+      ? roundPrice(original.triggerPx!, market.szDecimals)
+      : undefined;
     await checkRisk(
       config,
       {
         coin: original.coin,
         size,
         price,
+        triggerPrice,
         side: original.side === 'B' ? 'buy' : 'sell',
         leverage: 1,
         reduceOnly: original.reduceOnly,
@@ -142,8 +154,8 @@ async function modifyLocked(
         t: original.isTrigger
           ? {
               trigger: {
-                triggerPx: roundPrice(original.triggerPx!, market.szDecimals),
-                isMarket: /market/i.test(original.orderType!),
+                triggerPx: triggerPrice!,
+                isMarket: triggerIsMarket,
                 tpsl: /take profit/i.test(original.orderType!) ? 'tp' : 'sl',
               },
             }

@@ -7,6 +7,7 @@ scratch=$(mktemp -d "$RUNNER_TEMP/install-smoke.XXXXXX")
 host_dirs=()
 pids=()
 names=(macos-node22 macos-node24 linux-node22 linux-node24)
+# shellcheck disable=SC2329
 cleanup() {
   for pid in ${pids[@]+"${pids[@]}"}; do kill "$pid" 2>/dev/null || true; done
   for dir in ${host_dirs[@]+"${host_dirs[@]}"}; do rm -rf "$dir"; done
@@ -45,18 +46,18 @@ macos_smoke() (
   export HOME="$work/home" TMPDIR="$work/tmp" RUNNER_TEMP="$work/tmp"
   export npm_config_prefix="$work/prefix" npm_config_cache="$work/npm-cache"
   export BUN_INSTALL_CACHE_DIR="$work/bun-cache"
-  export BLOXWAP_SMOKE_BUN=1 BLOXWAP_SMOKE_TARBALL="$tarball"
   cd "$repo/packages/agent-cli"
   node --version
-  node scripts/package-smoke.mjs
+  BLOXWAP_SMOKE_BUN=1 BLOXWAP_SMOKE_TARBALL="$tarball" node scripts/package-smoke.mjs
 )
 
 linux_smoke() (
-  export LINUX_HOST_DIR=$1
-  export BLOXWAP_SMOKE_BUN=1
-  export BLOXWAP_SMOKE_TARBALL="/work/pack/$(basename "$tarball")"
+  tarball_name=$(basename "$tarball")
   # linux-run gives each container its own HOME, npm cache and temp directory;
   # package-smoke also creates a unique global npm prefix beneath that temp dir.
+  LINUX_HOST_DIR=$1 \
+  BLOXWAP_SMOKE_BUN=1 \
+  BLOXWAP_SMOKE_TARBALL="/work/pack/$tarball_name" \
   .github/scripts/linux-run.sh linux/amd64 "$2" \
     sh -c 'node --version && node package-smoke.mjs'
 )
@@ -65,9 +66,9 @@ macos_smoke macos-node22 "${SMOKE_NODE_22_BIN:?}" > "$scratch/macos-node22.log" 
 pids+=("$!")
 macos_smoke macos-node24 "${SMOKE_NODE_24_BIN:?}" > "$scratch/macos-node24.log" 2>&1 &
 pids+=("$!")
-linux_smoke "${host_dirs[0]}" node:22.12.0-bookworm > "$scratch/linux-node22.log" 2>&1 &
+linux_smoke "${host_dirs[0]}" node:22.12.0-bookworm@sha256:0e910f435308c36ea60b4cfd7b80208044d77a074d16b768a81901ce938a62dc > "$scratch/linux-node22.log" 2>&1 &
 pids+=("$!")
-linux_smoke "${host_dirs[1]}" node:24-bookworm > "$scratch/linux-node24.log" 2>&1 &
+linux_smoke "${host_dirs[1]}" node:24-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f > "$scratch/linux-node24.log" 2>&1 &
 pids+=("$!")
 
 status=0

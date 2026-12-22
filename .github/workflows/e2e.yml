@@ -3,37 +3,40 @@ on:
   schedule:
     - cron: '23 4 * * *'
   workflow_dispatch:
-permissions:
-  contents: read
+permissions: {}
 concurrency:
   group: dedicated-testnet-account
   cancel-in-progress: false
 jobs:
   testnet:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 15
+    permissions:
+      contents: read
     environment: testnet
     env:
       BLOXWAP_E2E: '1'
       # This wallet belongs to disposable company CI, never users. The agent
       # keys are generated per run by the harness.
       BLOXWAP_TEST_ACCOUNT_ONLY: '1'
-      BLOXWAP_TEST_MASTER_KEY: ${{ secrets.AGENT_CLI_TEST_MASTER_KEY }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          clean: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+          clean: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+          package-manager-cache: false
       - name: Verify the testnet lifecycle (Relay and Hyperliquid orders mocked)
+        env:
+          BLOXWAP_TEST_MASTER_KEY: ${{ secrets.AGENT_CLI_TEST_MASTER_KEY }}
         run: .github/scripts/testnet-run.sh
       - name: Record testnet coverage and outcome
         if: always()
         run: node packages/agent-cli/scripts/testnet-summary.mjs packages/agent-cli/artifacts/lifecycle-report.json
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         if: always()
         with:
           name: testnet-journals-${{ github.run_id }}

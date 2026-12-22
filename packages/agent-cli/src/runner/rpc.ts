@@ -7,7 +7,13 @@ import {
 } from 'node:net';
 import { chmod, unlink, lstat, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual,
+} from 'node:crypto';
 import { z } from 'zod';
 import {
   stateDir,
@@ -18,11 +24,90 @@ import {
 import { type Mode } from '../core/mode.js';
 import { AgentCliError, normalizeError } from '../errors/index.js';
 import { commands, type Context } from '../core/router.js';
-import { runningInfo, type Runner } from './lifecycle.js';
-export const socketPath = (directory = stateDir()) =>
-  process.platform === 'win32'
-    ? `\\\\.\\pipe\\bloxwap-${createHash('sha256').update(directory).digest('hex').slice(0, 24)}`
-    : join(directory, 'run.sock');
+import {
+  readRunnerPidState,
+  runnerPidPath,
+  runningInfo,
+  type Runner,
+} from './lifecycle.js';
+export interface RpcAuth {
+  secret: string;
+  token: string;
+  pid: number;
+}
+export function rpcAuth(runner: Runner): RpcAuth {
+  return {
+    secret: runner.ipcSecret,
+    token: runner.info.token,
+    pid: runner.info.pid,
+  };
+}
+function safeEqual(actual: unknown, expected: string): boolean {
+  if (typeof actual !== 'string') return false;
+  const a = Buffer.from(actual);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+export function pingRequestMac(secret: string, nonce: string): string {
+  return createHmac('sha256', secret)
+    .update(`bloxwap:ping-req:${nonce}`)
+    .digest('base64url');
+}
+export function pingResponseMac(
+  secret: string,
+  nonce: string,
+  token: string,
+  pid: number,
+): string {
+  return createHmac('sha256', secret)
+    .update(`bloxwap:ping-res:${nonce}:${token}:${pid}`)
+    .digest('base64url');
+}
+export function commandRequestMac(
+  secret: string,
+  nonce: string,
+  method: string,
+): string {
+  return createHmac('sha256', secret)
+    .update(`bloxwap:req:${nonce}:${method}`)
+    .digest('base64url');
+}
+function validNonce(value: unknown): value is string {
+  return typeof value === 'string' && value.length >= 16 && value.length <= 128;
+}
+function verifyPingRequest(
+  secret: string,
+  params: Record<string, unknown>,
+): string | null {
+  if (!validNonce(params.nonce)) return null;
+  return safeEqual(params.auth, pingRequestMac(secret, params.nonce))
+    ? params.nonce
+    : null;
+}
+function verifyCommandAuth(
+  secret: string,
+  method: string,
+  auth: unknown,
+): boolean {
+  if (!auth || typeof auth !== 'object' || Array.isArray(auth)) return false;
+  const record = auth as Record<string, unknown>;
+  if (!validNonce(record.nonce)) return false;
+  return safeEqual(record.mac, commandRequestMac(secret, record.nonce, method));
+}
+export const socketPath = (directory = stateDir(), secret?: string) => {
+  if (process.platform === 'win32') {
+    if (!secret || !/^[0-9a-f]{32,}$/i.test(secret))
+      throw new AgentCliError(
+        'CONFIG_INVALID',
+        'Windows runner IPC requires a per-session secret',
+      );
+    return `\\\\.\\pipe\\bloxwap-${createHash('sha256')
+      .update(`${directory}\0${secret}`)
+      .digest('hex')
+      .slice(0, 32)}`;
+  }
+  return join(directory, 'run.sock');
+};
 const aliases: Record<string, string> = {
   'status.get': 'status',
   'market.get': 'market',
@@ -63,7 +148,15 @@ export async function rpcServer(
   context: Context,
   execute?: (name: string, input: Record<string, unknown>) => Promise<unknown>,
 ): Promise<Server> {
-  const path = socketPath(runner.directory);
+  if (
+    process.platform === 'win32' &&
+    process.env.BLOXWAP_ALLOW_WINDOWS_PIPE !== '1'
+  )
+    throw new AgentCliError(
+      'POLICY_REJECTED',
+      'Windows named pipes cannot enforce current-user-only ACLs from Node.js; use --direct mode or set BLOXWAP_ALLOW_WINDOWS_PIPE=1 on single-user hosts',
+    );
+  const path = socketPath(runner.directory, runner.ipcSecret);
   let queue = Promise.resolve();
   const sockets = new Set<Socket>();
   let stopping = false;
@@ -111,11 +204,65 @@ export async function rpcServer(
           const parsed = requestSchema.safeParse(JSON.parse(line));
           if (parsed.success) {
             if (parsed.data.method === 'runner.ping') {
+              const nonce = verifyPingRequest(
+                runner.ipcSecret,
+                parsed.data.params,
+              );
+              if (!nonce) {
+                const denied = new AgentCliError(
+                  'AGENT_NOT_APPROVED',
+                  'Unauthorized runner request',
+                ).toJSON();
+                socket.write(
+                  JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: parsed.data.id,
+                    error: {
+                      code: -32000,
+                      message: denied.message,
+                      data: denied,
+                    },
+                  }) + '\n',
+                );
+                continue;
+              }
               socket.write(
                 JSON.stringify({
                   jsonrpc: '2.0',
                   id: parsed.data.id,
-                  result: { token: runner.info.token, pid: runner.info.pid },
+                  result: {
+                    pid: runner.info.pid,
+                    proof: pingResponseMac(
+                      runner.ipcSecret,
+                      nonce,
+                      runner.info.token,
+                      runner.info.pid,
+                    ),
+                  },
+                }) + '\n',
+              );
+              continue;
+            }
+            if (
+              !verifyCommandAuth(
+                runner.ipcSecret,
+                parsed.data.method,
+                parsed.data.params.__auth,
+              )
+            ) {
+              const denied = new AgentCliError(
+                'AGENT_NOT_APPROVED',
+                'Unauthorized runner request',
+              ).toJSON();
+              socket.write(
+                JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: parsed.data.id,
+                  error: {
+                    code: -32000,
+                    message: denied.message,
+                    data: denied,
+                  },
                 }) + '\n',
               );
               continue;
@@ -172,18 +319,43 @@ export async function rpcServer(
               actionName = name;
               cloid = request.params.cloid;
               if (name === 'runner.ping') {
+                const nonce = verifyPingRequest(
+                  runner.ipcSecret,
+                  request.params,
+                );
+                if (!nonce)
+                  throw new AgentCliError(
+                    'AGENT_NOT_APPROVED',
+                    'Unauthorized runner request',
+                  );
                 socket.write(
                   JSON.stringify({
                     jsonrpc: '2.0',
                     id,
                     result: {
-                      token: runner.info.token,
                       pid: runner.info.pid,
+                      proof: pingResponseMac(
+                        runner.ipcSecret,
+                        nonce,
+                        runner.info.token,
+                        runner.info.pid,
+                      ),
                     },
                   }) + '\n',
                 );
                 return;
               }
+              if (
+                !verifyCommandAuth(
+                  runner.ipcSecret,
+                  request.method,
+                  request.params.__auth,
+                )
+              )
+                throw new AgentCliError(
+                  'AGENT_NOT_APPROVED',
+                  'Unauthorized runner request',
+                );
               const pinned: Mode =
                 runner.config.mode === 'paper' ? 'paper' : 'live';
               if (metadata?.mode && metadata.mode !== pinned)
@@ -226,9 +398,10 @@ export async function rpcServer(
               const command = commands.get(name);
               if (!command && !execute)
                 throw new AgentCliError('CONFIG_INVALID', 'Unavailable method');
-              assertSafeInput(request.params);
-              const { __context, ...params } = request.params;
+              const { __context, __auth, ...params } = request.params;
               void __context;
+              void __auth;
+              assertSafeInput(params);
               const input = name === 'config' ? { args: ['get'] } : params;
               const parsed = command?.schema.safeParse(input);
               if (parsed && !parsed.success)
@@ -392,13 +565,25 @@ export async function rpcServer(
 export function rpcCall(
   method: string,
   params: Record<string, unknown> = {},
-  path = socketPath(),
+  path?: string,
   timeoutMs = 15_000,
+  auth?: RpcAuth,
 ): Promise<unknown> {
+  const targetPath = path ?? socketPath(stateDir(), auth?.secret);
   return new Promise((resolve, reject) => {
     const id = 1;
-    const socket = createConnection(path);
+    const socket = createConnection(targetPath);
     let buffer = '';
+    let settled = false;
+    const isPing = method === 'runner.ping';
+    const handshakeNonce = auth ? randomBytes(16).toString('hex') : undefined;
+    let stage: 'handshake' | 'command' =
+      auth && !isPing ? 'handshake' : 'command';
+    const done = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      fn();
+    };
     socket.setEncoding('utf8');
     socket.setTimeout(timeoutMs, () =>
       socket.destroy(
@@ -408,60 +593,155 @@ export function rpcCall(
         ),
       ),
     );
-    socket.once('connect', () =>
-      socket.write(
-        JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n',
-      ),
-    );
+    socket.once('connect', () => {
+      if (auth && isPing) {
+        socket.write(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id,
+            method: 'runner.ping',
+            params: {
+              ...params,
+              nonce: handshakeNonce,
+              auth: pingRequestMac(auth.secret, handshakeNonce!),
+            },
+          }) + '\n',
+        );
+      } else if (auth) {
+        socket.write(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 'auth',
+            method: 'runner.ping',
+            params: {
+              nonce: handshakeNonce,
+              auth: pingRequestMac(auth.secret, handshakeNonce!),
+            },
+          }) + '\n',
+        );
+      } else {
+        socket.write(
+          JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n',
+        );
+      }
+    });
     socket.on('data', (chunk) => {
       buffer += chunk;
       if (Buffer.byteLength(buffer) > MAX_RPC_BYTES) {
         socket.destroy(new Error('Oversize runner response'));
         return;
       }
-      const newline = buffer.indexOf('\n');
-      if (newline < 0) return;
-      try {
-        const response = JSON.parse(buffer.slice(0, newline));
-        if (response.jsonrpc !== '2.0' || response.id !== id)
-          throw new Error('Invalid runner response');
-        if (response.error) {
-          const error = response.error.data;
-          reject(
-            new AgentCliError(
-              error.code,
-              error.message,
-              error.details,
-              error.retryable,
-            ),
-          );
-        } else resolve(response.result);
-        socket.end();
-      } catch (error) {
-        reject(error);
-        socket.destroy();
+      let newline: number;
+      while (!settled && (newline = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, newline);
+        buffer = buffer.slice(newline + 1);
+        try {
+          const response = JSON.parse(line);
+          if (stage === 'handshake') {
+            if (
+              response.jsonrpc !== '2.0' ||
+              response.id !== 'auth' ||
+              response.error ||
+              !auth ||
+              response.result?.pid !== auth.pid ||
+              !safeEqual(
+                response.result?.proof,
+                pingResponseMac(
+                  auth.secret,
+                  handshakeNonce!,
+                  auth.token,
+                  auth.pid,
+                ),
+              )
+            )
+              throw new AgentCliError(
+                'CONFIG_INVALID',
+                'Runner failed mutual authentication',
+              );
+            stage = 'command';
+            const reqNonce = randomBytes(16).toString('hex');
+            socket.write(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id,
+                method,
+                params: {
+                  ...params,
+                  __auth: {
+                    nonce: reqNonce,
+                    mac: commandRequestMac(auth.secret, reqNonce, method),
+                  },
+                },
+              }) + '\n',
+            );
+            continue;
+          }
+          if (response.jsonrpc !== '2.0' || response.id !== id)
+            throw new Error('Invalid runner response');
+          if (response.error) {
+            const error = response.error.data;
+            done(() =>
+              reject(
+                new AgentCliError(
+                  error.code,
+                  error.message,
+                  error.details,
+                  error.retryable,
+                ),
+              ),
+            );
+          } else {
+            if (auth && isPing) {
+              if (
+                response.result?.pid !== auth.pid ||
+                !safeEqual(
+                  response.result?.proof,
+                  pingResponseMac(
+                    auth.secret,
+                    handshakeNonce!,
+                    auth.token,
+                    auth.pid,
+                  ),
+                )
+              )
+                throw new AgentCliError(
+                  'CONFIG_INVALID',
+                  'Runner failed mutual authentication',
+                );
+            }
+            done(() => resolve(response.result));
+          }
+          socket.end();
+        } catch (error) {
+          done(() => reject(error));
+          socket.destroy();
+        }
       }
     });
     socket.once('error', (error) =>
-      reject(
-        error instanceof AgentCliError
-          ? error
-          : new AgentCliError(
-              ['ENOENT', 'ECONNREFUSED'].includes(
-                (error as NodeJS.ErrnoException).code ?? '',
-              )
-                ? 'RUNNER_NOT_RUNNING'
-                : 'NETWORK_ERROR',
-              error.message,
-            ),
+      done(() =>
+        reject(
+          error instanceof AgentCliError
+            ? error
+            : new AgentCliError(
+                ['ENOENT', 'ECONNREFUSED'].includes(
+                  (error as NodeJS.ErrnoException).code ?? '',
+                )
+                  ? 'RUNNER_NOT_RUNNING'
+                  : 'NETWORK_ERROR',
+                error.message,
+              ),
+        ),
       ),
     );
     socket.once('end', () => {
-      if (!buffer.includes('\n'))
-        reject(
-          new AgentCliError(
-            'NETWORK_ERROR',
-            'Runner disconnected; reconcile exchange state',
+      if (!settled)
+        done(() =>
+          reject(
+            new AgentCliError(
+              'NETWORK_ERROR',
+              'Runner disconnected; reconcile exchange state',
+            ),
           ),
         );
     });
@@ -472,7 +752,12 @@ export async function routeToRunner(
   input: Record<string, unknown>,
   context: Context,
 ) {
-  if (context.runner || !routedCommands.has(name))
+  if (
+    context.runner ||
+    context.direct ||
+    process.env.BLOXWAP_DIRECT === '1' ||
+    !routedCommands.has(name)
+  )
     return { routed: false as const };
   const config = await loadConfig(context.configPath);
   const mode: Mode =
@@ -484,6 +769,20 @@ export async function routeToRunner(
   // Paper commands always execute locally against the paper store; they must
   // never be routed to a live runner (or vice versa).
   if (mode === 'paper') return { routed: false as const };
+  // Never connect to IPC unless a live, ready runner.pid with a per-session
+  // secret exists in the user's private state directory.
+  const pidState = await readRunnerPidState(runnerPidPath('live'));
+  if (pidState.state === 'missing') {
+    if (config.runnerFallback) return { routed: false as const };
+    throw new AgentCliError('RUNNER_NOT_RUNNING', 'Runner is not running');
+  }
+  if (pidState.state !== 'ready')
+    throw new AgentCliError('RUNNER_NOT_RUNNING', 'Runner is not ready');
+  const auth: RpcAuth = {
+    secret: pidState.secret,
+    token: pidState.info.token,
+    pid: pidState.info.pid,
+  };
   try {
     return {
       routed: true as const,
@@ -497,7 +796,9 @@ export async function routeToRunner(
             mode,
           },
         },
-        socketPath(),
+        socketPath(stateDir(), pidState.secret),
+        15_000,
+        auth,
       ),
     };
   } catch (error) {

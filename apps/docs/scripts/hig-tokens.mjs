@@ -14,7 +14,63 @@ const docs = new URL('../', import.meta.url);
 const provenance = JSON.parse(await readFile(new URL('hig-release.json', docs), 'utf8'));
 const manifest = JSON.parse(await readFile(new URL('package.json', docs), 'utf8'));
 const workspace = JSON.parse(await readFile(new URL('package.json', root), 'utf8'));
-const bunLock = new Function(`return (${await readFile(new URL('bun.lock', root), 'utf8')})`)();
+function parseJsonc(source) {
+  let noComments = '';
+  let inString = false;
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    if (inString) {
+      noComments += ch;
+      if (ch === '\\' && i + 1 < source.length) {
+        noComments += source[++i];
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      noComments += ch;
+    } else if (ch === '/' && source[i + 1] === '/') {
+      i += 2;
+      while (i < source.length && source[i] !== '\n') i++;
+      if (i < source.length) noComments += '\n';
+    } else if (ch === '/' && source[i + 1] === '*') {
+      const end = source.indexOf('*/', i + 2);
+      if (end === -1) throw new SyntaxError('Unterminated JSONC block comment');
+      i = end + 1;
+    } else {
+      noComments += ch;
+    }
+  }
+  let cleaned = '';
+  inString = false;
+  for (let i = 0; i < noComments.length; i++) {
+    const ch = noComments[i];
+    if (inString) {
+      cleaned += ch;
+      if (ch === '\\' && i + 1 < noComments.length) {
+        cleaned += noComments[++i];
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      cleaned += ch;
+    } else if (ch === ',') {
+      let j = i + 1;
+      while (j < noComments.length && /\s/.test(noComments[j])) j++;
+      if (noComments[j] !== '}' && noComments[j] !== ']') cleaned += ch;
+    } else {
+      cleaned += ch;
+    }
+  }
+  return JSON.parse(cleaned);
+}
+
+const bunLock = parseJsonc(await readFile(new URL('bun.lock', root), 'utf8'));
 /** npm workspaces install a package in apps/docs/node_modules or hoist it to the root. */
 async function installedManifest(name) {
   for (const base of [docs, root]) {

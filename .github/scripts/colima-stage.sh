@@ -8,7 +8,7 @@ if [ -z "${HOME:-}" ]; then
   exit 1
 fi
 
-id="${GITHUB_RUN_ID:-local}-${GITHUB_JOB:-job}-$$"
-dir="$HOME/.bloxwap-ci/$id"
-mkdir -p "$dir"
+id="${GITHUB_RUN_ID:-local}-${GITHUB_JOB:-job}"
+mkdir -p "$HOME/.bloxwap-ci"
+dir=$(mktemp -d "$HOME/.bloxwap-ci/${id}.XXXXXX")
 printf '%s\n' "$dir"

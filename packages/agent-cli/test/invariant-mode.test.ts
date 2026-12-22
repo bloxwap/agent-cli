@@ -23,7 +23,7 @@ import '../src/commands/read.js';
 import { dispatch } from '../src/core/router.js';
 import { saveConfig, migrate, loadConfig } from '../src/core/config.js';
 import { activeRunner, setActiveRunner } from '../src/runner/lifecycle.js';
-import { rpcCall, socketPath } from '../src/runner/rpc.js';
+import { rpcAuth, rpcCall, socketPath } from '../src/runner/rpc.js';
 import { paperDir } from '../src/core/mode.js';
 import { PaperStore } from '../src/paper/store.js';
 afterEach(async () => {
@@ -47,7 +47,15 @@ test('run JSON paper intent pins both the runner and raw RPC to paper', async ()
       return Response.json([{ universe: [] }, []]);
     throw new Error('Unexpected request');
   });
-  expect(await rpcCall('balance', {}, socketPath(paperDir()))).toMatchObject({
+  expect(
+    await rpcCall(
+      'balance',
+      {},
+      socketPath(paperDir(), activeRunner!.ipcSecret),
+      15_000,
+      rpcAuth(activeRunner!),
+    ),
+  ).toMatchObject({
     accountValue: '1000',
   });
 });

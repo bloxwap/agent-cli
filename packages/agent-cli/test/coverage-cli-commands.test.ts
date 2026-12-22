@@ -624,10 +624,28 @@ describe('commands/config.ts', () => {
 
 describe('commands/deposit.ts', () => {
   test('covers paper rejection, missing masterAddress, resume steps, signature submission, and abandon', async () => {
+    const { generatePrivateKey, privateKeyToAccount } = await import(
+      'viem/accounts'
+    );
     const dir = await mkdtemp(join(tmpdir(), 'bloxwap-deposit-cmd-'));
     const cfgPath = join(dir, 'config.json');
-    const master = '0x' + 'a'.repeat(40);
+    const masterWallet = privateKeyToAccount(generatePrivateKey());
+    const master = masterWallet.address;
+    const signPayload = {
+      signatureKind: 'eip712',
+      domain: { name: 'Relay', version: '1', chainId: 42161 },
+      types: { Authorize: [{ name: 'nonce', type: 'uint256' }] },
+      primaryType: 'Authorize',
+      message: { nonce: '1' },
+    };
+    const validSignature = await masterWallet.signTypedData({
+      domain: signPayload.domain,
+      types: signPayload.types,
+      primaryType: 'Authorize',
+      message: { nonce: 1n },
+    });
     const quote: Deposit['quote'] = structuredClone(quoteFixture);
+    quote.details.recipient = master;
     quote.steps = [
       {
         id: 'auth',
@@ -638,7 +656,7 @@ describe('commands/deposit.ts', () => {
           {
             status: 'incomplete',
             data: {
-              sign: { message: 'authorize' },
+              sign: signPayload,
               post: { method: 'POST', endpoint: '/authorize', body: { ok: true } },
             },
           },
@@ -691,7 +709,7 @@ describe('commands/deposit.ts', () => {
         '--deposit-id',
         'dep-1',
         '--signature',
-        '0x' + '11'.repeat(64) + '1b',
+        validSignature,
         '--config',
         cfgPath,
       ]);
@@ -712,7 +730,7 @@ describe('commands/deposit.ts', () => {
         '--step-id',
         'auth:0',
         '--signature',
-        '0x' + '11'.repeat(64) + '1b',
+        validSignature,
         '--config',
         cfgPath,
       ]);

@@ -126,6 +126,7 @@ export const globalFlags = [
   '--pretty',
   '--paper',
   '--live',
+  '--direct',
 ] as const;
 
 export const routedCommandNames = new Set([
