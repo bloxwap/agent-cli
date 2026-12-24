@@ -23,9 +23,10 @@ script. The repository and docs use **Node.js 24+**.
 ## JSON contract
 
 Arguments can be flags, `--json '{...}'`, or a JSON object on stdin. Ordinary
-commands return `{ok:true,data}` or `{ok:false,code,message,retryable,details}`.
+commands return `{ok:true,data,mode,paper}` or `{ok:false,code,message,retryable,details,mode,paper}`,
+where `mode` is `"live"` or `"paper"` and `paper` is `true` in paper mode.
 QR output and logs use stderr. `events --follow` and `logs` stream JSON lines.
-Global flags: `--config PATH`, `--network mainnet|testnet`, `--pretty`, `--json OBJECT`.
+Global flags: `--config PATH`, `--network mainnet|testnet`, `--pretty`, `--json OBJECT`, `--paper`, `--live`, `--direct`.
 
 ```sh
 agent-cli schema order

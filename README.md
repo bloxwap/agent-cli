@@ -32,7 +32,7 @@ The published CLI requires Node.js **22.12+** or current Bun. It has no install 
 
 ## Release status
 
-The current `@bloxwap/agent-cli` version is `0.6.1`. The CLI is pre-1.0; breaking changes can ship between minor releases, so review the [changelog](packages/agent-cli/CHANGELOG.md) before upgrading.
+The current `@bloxwap/agent-cli` version is `0.6.2`. The CLI is pre-1.0; breaking changes can ship between minor releases, so review the [changelog](packages/agent-cli/CHANGELOG.md) before upgrading.
 
 ## Usage
 
@@ -120,7 +120,7 @@ bun run docs:build     # static export at apps/docs/out
 bun run docs:check
 ```
 
-Unit tests mock Hyperliquid and Relay; `bun run test:e2e` is credential-gated. Type checking uses `tsrs` with an automatic `tsc` fallback; run `bun run typecheck:tsc` and `bun run docs:check:tsc` to select `tsc` explicitly. See the [development guide](https://bloxwap.github.io/agent-cli/docs/development/) and [docs app guide](apps/docs/README.md).
+Unit tests mock Hyperliquid and Relay; `bun run test:e2e` is credential-gated. Type checking uses `tsrs` with an automatic `tsc` fallback; run `TYPECHECK=tsc bun run typecheck` and `TYPECHECK=tsc bun run docs:check` to select `tsc` explicitly. See the [development guide](https://bloxwap.github.io/agent-cli/docs/development/) and [docs app guide](apps/docs/README.md).
 
 ## Security
 

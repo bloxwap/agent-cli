@@ -12,16 +12,23 @@ agent-cli run --network testnet
 The runner owns signing and nonce sequencing, subscribes to account updates,
 maintains a heartbeat, and records events. State is `~/.bloxwap`; Unix IPC is
 `~/.bloxwap/run.sock` (0600 inside a 0700 directory). Never expose it on a network.
-Windows uses a home-derived named pipe; deployment must enforce current-user ACLs.
+On Windows, the named pipe name is derived from `sha256(stateDir + "\0" + secret)`
+using the per-session secret stored in mode-0600 `runner.pid`. Because Node.js
+cannot enforce current-user-only named pipe ACLs on Windows, runner startup fails
+closed with `POLICY_REJECTED` unless `BLOXWAP_ALLOW_WINDOWS_PIPE=1` is explicitly
+set on a trusted single-user host.
 
 The CLI routes market, status, balance, positions, orders, order, cancel, modify,
-leverage, rotate, and revoke through the runner. A config, network, or mode
-mismatch fails with `CONFIG_INVALID`. The caller sends the resolved `mode`; the
-runner also refuses when the saved config mode changes after startup. Restart
-with the intended mode after changing it. The runner holds a lifetime ownership
-lease. `runnerFallback:true` (default) permits direct mode only when no live or
-unverified runner owner remains. A busy or unresponsive live PID blocks both
-replacement and fallback; ping runs independently from queued commands.
+leverage, rotate, and revoke through the live runner unless `--direct` or
+`BLOXWAP_DIRECT=1` is set to bypass runner IPC completely. Paper-mode commands
+execute locally against `~/.bloxwap/paper/` and never route over live runner IPC.
+A config, network, or mode mismatch fails with `CONFIG_INVALID`. The caller sends
+the resolved `mode`; the runner also refuses when the saved config mode changes
+after startup. Restart with the intended mode after changing it. The runner holds
+a lifetime ownership lease. `runnerFallback:true` (default) permits direct mode
+only when no live or unverified runner owner remains. A busy or unresponsive live
+PID blocks both replacement and fallback; `runner.ping` runs independently from
+queued commands.
 
 ## Wire format
 
@@ -29,10 +36,22 @@ Each UTF-8 line is a JSON-RPC 2.0 request or response. Requests require `id` and
 `method`; `params` defaults to an object. Frames are bounded to 1 MiB and queued
 serially. Admission is bounded to 128 connections, 64 queued requests and 4 MiB
 of queued input. Request string IDs are limited to 128 characters. Excess work
-is disconnected before admission. Send a newline after the object:
+is disconnected before admission.
+
+Every RPC frame enforces per-session mutual HMAC-SHA256 authentication bound to
+the `secret`, `token`, and `pid` stored in mode-0600 `runner.pid`. Before sending
+commands, clients authenticate the runner with a `runner.ping` challenge-response:
+
+- Request `params`: `{ "nonce": "<16-128 char random nonce>", "auth": "<base64url HMAC-SHA256(secret, 'bloxwap:ping-req:' + nonce)>" }`
+- Verified response `result`: `{ "pid": <number>, "proof": "<base64url HMAC-SHA256(secret, 'bloxwap:ping-res:' + nonce + ':' + token + ':' + pid)>" }`
+
+Every non-ping request must carry `params.__auth`: `{ "nonce": "<16-128 char nonce>", "mac": "<base64url HMAC-SHA256(secret, 'bloxwap:req:' + nonce + ':' + method)>" }`.
+Unauthenticated or invalid frames are rejected with `AGENT_NOT_APPROVED`
+(`"Unauthorized runner request"`). Send a newline after each JSON object:
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"status.get","params":{}}
+{"jsonrpc":"2.0","id":0,"method":"runner.ping","params":{"nonce":"<16-128-char-nonce>","auth":"<base64url-hmac>"}}
+{"jsonrpc":"2.0","id":1,"method":"status.get","params":{"__auth":{"nonce":"<16-128-char-nonce>","mac":"<base64url-hmac>"}}}
 ```
 
 Success returns `{"jsonrpc":"2.0","id":1,"result":...}`. Failure returns JSON-RPC
@@ -40,6 +59,7 @@ error code `-32000`, with the CLI failure envelope in `error.data`.
 
 | Method | CLI operation |
 | --- | --- |
+| `runner.ping` | Mutual HMAC health and readiness check |
 | `market.get` | `market` |
 | `status.get` | `status` |
 | `balance.get` | `balance` |
@@ -56,7 +76,7 @@ Short command names are accepted, including `rotate` and `revoke`. The RPC confi
 operation is read-only. Unknown methods and unsafe inputs fail before signing.
 
 ```json
-{"jsonrpc":"2.0","id":2,"method":"runner.shutdown","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"runner.shutdown","params":{"__auth":{"nonce":"<16-128-char-nonce>","mac":"<base64url-hmac>"}}}
 ```
 
 Large successful mutations return `{outcome:"accepted",resultPath,cloid}`;

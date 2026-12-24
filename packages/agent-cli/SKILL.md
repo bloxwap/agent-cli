@@ -76,7 +76,7 @@ continue with live onboarding below and real funding.
 
 Read this skill and query schemas before acting. Keep a progress record with the
 network, current stage, deposit IDs, last event sequence and order cloid/oid;
-record public IDs only. Missing selected-signer settings, a wallet signature,
+record public IDs only. Missing EOA agent key settings, a wallet signature,
 funding route or settled balance is a blocked stage. Report the exact next action
 without requesting any secret in chat or moving to the next stage. Repeat `init`
 to resume persisted approvals rather than creating another agent. Approval and
@@ -91,7 +91,7 @@ empty lookup remains unresolved and blocks additional exposure. Do not mint a ne
 cloid for the same intent.
 
 For EOA rotation, the user sets a new local key and supplies only its reference
-with `rotate --eoa-key-ref env:NEW_EOA_KEY`. For either signer, verify
+with `rotate --eoa-key-ref env:NEW_EOA_KEY`. Verify
 `swapped:true` before asking the external wallet to sign old agent revocation. Require `oldRevoked:true` before claiming rotation complete.
 `revoke` immediately disables local signing; only `exchangeRevoked:true` confirms
 that the signed exchange revocation was submitted. Inspect `status` to verify the
@@ -105,7 +105,7 @@ Full inputs/outputs are discoverable with `schema`; amounts/prices are strings.
 
 | Input | Example output |
 | --- | --- |
-| `--help` | `{"ok":true,"data":{"commands":[{"name":"status","description":"Read account status"}],"globalFlags":["--json","--config","--network","--pretty"]}}` |
+| `--help` | `{"ok":true,"data":{"commands":[{"name":"status","description":"Read account status"}],"globalFlags":["--json","--config","--network","--pretty","--paper","--live","--direct"]}}` |
 | `schema order` | `{"ok":true,"data":{"input":{"type":"object"},"output":{"oneOf":[]}}}` (actual schemas include properties) |
 | `config get network` | `{"ok":true,"data":"testnet"}` |
 | `config set limits.maxLeverage 5` | `{"ok":true,"data":{"version":1,"limits":{"maxLeverage":5}}}` |
@@ -153,7 +153,9 @@ mode does not match the runner or the saved config (`CONFIG_INVALID`) until the
 runner is restarted. Trading, rotate, and revoke reject a network other than
 `approvedNetwork`.
 For TP/SL use `type:"tp"|"sl"` and `triggerPrice` with size/price/reduceOnly;
-market orders use an explicit slippage-bounded IOC, not an unbounded market order.
+market TP/SL orders (omitting `price`) require `reduceOnly:true` or fail with
+`POLICY_REJECTED` (provide a limit `price` for non-reduce-only trigger orders).
+Market orders use an explicit slippage-bounded IOC, not an unbounded market order.
 
 ## Error recovery
 
@@ -162,7 +164,7 @@ market orders use an explicit slippage-bounded IOC, not an unbounded market orde
 | RATE_LIMIT, NETWORK_ERROR | At most 3 read retries with exponential backoff. A mutation with `details.outcome` `"unknown"` is not retryable: retry the same `intentId` or `cloid` only, which the CLI reconciles. Stop if that result is still unknown |
 | NONCE_COLLISION | Retry using a newly issued nonce. A stale approval nonce is not retryable; sign the regenerated payload. A lock held by a live process is `INTERNAL` and is not retryable |
 | DEPOSIT_PENDING | Poll status until settled, expired, or abandoned. `cancel` and reduce-only orders still run. `deposit --abandon` stops a quote you will not fund |
-| RUNNER_NOT_RUNNING | Start runner or use configured direct fallback |
+| RUNNER_NOT_RUNNING | Start runner, pass `--direct` / `BLOXWAP_DIRECT=1`, or use configured direct fallback |
 | INSUFFICIENT_MARGIN | Reduce exposure or request authorized funding |
 | POLICY_REJECTED | Stop and revise intent within limits; do not bypass policy |
 | AGENT_EXPIRED | Rotate with master-wallet approval |

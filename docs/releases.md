@@ -2,34 +2,43 @@
 
 ## Prepare a candidate
 
-Add `.changeset/*.md` for user-visible changes. The version workflow runs
-`npm run version:packages` to consume changesets, update the package lock/changelog,
-and synchronize the packaged skill version. By default it regenerates the docs,
-validates build, lint, typecheck, tests and docs checks, then uploads a reviewable
-`version.patch` artifact. Apply that
-patch on a fresh branch at the run's revision and open the version PR yourself;
-alternatively run `npm run version:packages` locally and create the PR. Read the
-resulting CLI package version and changelog to select the matching release tag.
+Add `.changeset/*.md` for user-visible changes. The `version.yml` workflow runs
+on GitHub-hosted `ubuntu-24.04` and executes `bun run version:candidate` (which
+runs `bun run version:packages` to consume changesets, update `bun.lock` and the
+changelog, and synchronize the packaged skill and README versions, then runs
+`bun run docs:generate` and validates lint, typecheck, tests, and docs checks),
+uploading a reviewable `version.patch` artifact (`agent-cli-version-patch`).
+Apply that patch on a fresh branch at the run's revision and open the version PR
+yourself; alternatively run `bun run version:packages` locally and create the PR.
+Read the resulting CLI package version and changelog to select the matching
+release tag.
 
-The optional `create_pr=true` input uses Changesets to create the version PR after
-the same validation. This needs GitHub Actions' permission to create pull requests.
+The optional `create_pr=true` input runs the `open-pr` job on `ubuntu-24.04`,
+which downloads `agent-cli-version-patch`, applies `version.patch` with
+`git apply --binary`, commits to `changeset-release/main`, and opens or updates
+the pull request via `gh pr create` / `gh pr edit`. This needs GitHub Actions'
+permission to create pull requests.
 At audit time, enabling it returned HTTP409: the organization disallows Actions
 from creating or approving PRs. An organization owner must permit it before the
 repository can enable that setting, or maintainers must configure an appropriately
 scoped GitHub App token. The default patch path works without changing that policy.
 
-Run `npm run build`, `npm run lint`, `npm run typecheck`, `npm test`, and
-`BLOXWAP_SMOKE_BUN=1 npm run test:package`. The package smoke test installs the
+Run `bun run build`, `bun run lint`, `bun run typecheck`, `bun run test`, and
+`BLOXWAP_SMOKE_BUN=1 bun run test:package`. The package smoke test installs the
 packed artifact with lifecycle scripts disabled and exercises npm's global
-executable and installed bunx with both Node and Bun. Install CI runs on the
-self-hosted Mac mini fleet: native macOS and Linux (Colima `linux/amd64`) with
-Node 22.12 and 24. See [CI runners](ci-runners.md).
+executable and installed bunx with both Node and Bun. Install CI (`install.yml`)
+runs `install-linux` on GitHub-hosted `ubuntu-24.04` and `install-macos` on the
+self-hosted Mac mini fleet, each testing Node 22.12 and 24 in parallel via
+`.github/scripts/install-smoke-parallel.sh`. See [CI runners](ci-runners.md).
 
-The Release workflow can also be manually dispatched on a branch to build a
-candidate. It validates metadata, tests packed installs, cross-compiles every
-native Linux/macOS x64/arm64 binary on the Mac, smoke-tests Linux binaries in
-Colima containers and the darwin-x64 binary under Rosetta, and uploads
-reviewable artifacts. A manual
+The Release workflow (`release.yml`) can also be manually dispatched on a branch
+to build a candidate. `build` (`Candidate`, on `ubuntu-24.04`) validates
+metadata, runs `lint`, `typecheck`, `test`, packed install smoke
+(`test:package`), cross-compiles all four Linux/macOS x64/arm64 binaries via Bun
+with native `linux-x64` smoke, and uploads `native-binaries-darwin`,
+`native-binaries-linux`, and `npm-package`; `macos-smoke` (on the self-hosted
+Mac mini fleet) downloads `native-binaries-darwin` and smoke-tests
+`darwin-arm64` and Rosetta `darwin-x64` in parallel. A manual
 run **never publishes**, even when `BLOXWAP_PUBLISH=1`. The compiled x64 Linux
 binary uses Bun's baseline target; binaries do not load incidental `.env` or
 `bunfig.toml` files from the caller's directory.
@@ -69,15 +78,25 @@ The workflow rejects mismatched, prerelease or unreviewed branch tags. A tag wit
 publishing disabled still builds candidate artifacts; enabling the gate later
 requires rerunning the existing tag's workflow, not moving the tag.
 
-After the candidate job succeeds, the gated publish job downloads the
-exact tested tarball, computes `SHA256SUMS`, publishes it with OIDC trusted
-publishing and provenance, and
-verifies registry integrity. It then tests a
-public global npm install and bunx registry execution before creating generated
-GitHub release notes and attaching the npm tarball, four binaries, SKILL.md,
-CHANGELOG.md, LICENSE and checksums. Downloaded binaries need `chmod +x` before
-execution. Verify downloads with `sha256sum -c SHA256SUMS` (Linux) or
-`shasum -a 256 -c SHA256SUMS` (macOS).
+After `build`, `macos-smoke`, and `security` succeed, the gated `publish` job on
+`ubuntu-24.04` downloads the exact tested `npm-package` tarball and publishes it
+with OIDC trusted publishing and `--provenance`. Once `publish` succeeds, two
+`ubuntu-24.04` jobs run in parallel:
+
+- **`release` (`Publish GitHub Release`)** downloads `native-binaries-*` and
+  `npm-package`, generates `SHA256SUMS` (`release-checksums.mjs`), creates
+  generated GitHub release notes, and attaches the npm tarball, four binaries,
+  `SKILL.md`, `CHANGELOG.md`, `LICENSE`, and `SHA256SUMS`.
+- **`verify-published` (`Verify published registry package`)** verifies registry
+  integrity (`verify-publication.mjs`) and runs a public global npm install and
+  bunx registry smoke test (`package-smoke.mjs` with `BLOXWAP_SMOKE_REGISTRY=1`
+  and `BLOXWAP_SMOKE_BUN=1`).
+
+Because `release` and `verify-published` run in parallel after `publish`, a
+failed post-publish verification does not block GitHub Release creation; inspect
+the workflow outcome before announcing a release. Downloaded binaries need
+`chmod +x` before execution. Verify downloads with `sha256sum -c SHA256SUMS`
+(Linux) or `shasum -a 256 -c SHA256SUMS` (macOS).
 
 A published npm version is immutable. If publication succeeds but a later step
 fails, inspect the registry and failure before rerunning the job; keep the tag in

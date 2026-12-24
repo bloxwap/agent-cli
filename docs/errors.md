@@ -1,7 +1,8 @@
 # Stable errors
 
-Failures always have `{ok:false,code,message,retryable,details}`; successes have
-`{ok:true,data}`. Codes are append-only. Retry only when retryable is true, using
+Failures always have `{ok:false,code,message,retryable,details,mode,paper}`;
+successes have `{ok:true,data,mode,paper}`, where `mode` is `"live"` or `"paper"`
+and `paper` is `true` in paper mode. Codes are append-only. Retry only when retryable is true, using
 bounded backoff. Exit 2 means invalid configuration/input, 75 means temporary
 failure, 1 means a permanent failure.
 
