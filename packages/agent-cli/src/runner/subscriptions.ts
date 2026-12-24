@@ -1,6 +1,10 @@
-import { SubscriptionClient } from '@bloxwap/hyperliquid/api/subscription/client';
+import { allMids } from '@bloxwap/hyperliquid/api/subscription/allMids';
+import { clearinghouseState } from '@bloxwap/hyperliquid/api/subscription/clearinghouseState';
+import { l2Book } from '@bloxwap/hyperliquid/api/subscription/l2Book';
+import { orderUpdates } from '@bloxwap/hyperliquid/api/subscription/orderUpdates';
+import { userEvents } from '@bloxwap/hyperliquid/api/subscription/userEvents';
+import { userFills } from '@bloxwap/hyperliquid/api/subscription/userFills';
 import { WebSocketTransport } from '@bloxwap/hyperliquid/transport/websocket';
-import WebSocket from 'ws';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { withFileLock } from '../core/lock.js';
@@ -226,22 +230,38 @@ export class Subscriptions {
     await this.queue;
   }
 }
+const RUNNER_SUBSCRIPTIONS = {
+  userEvents,
+  userFills,
+  orderUpdates,
+  clearinghouseState,
+  allMids,
+  l2Book,
+} as const;
+type RunnerSubscriptionMethod = (
+  config: { transport: WebSocketTransport },
+  params: Record<string, unknown>,
+  listener: (data: unknown) => void,
+) => Promise<{ unsubscribe: () => Promise<void> }>;
+
 export function sdkBackend(config: Config): Backend {
   const transport = new WebSocketTransport({
     isTestnet: config.network === 'testnet',
     resubscribe: true,
-    webSocketFactory: (url, protocols) =>
-      new WebSocket(url, protocols) as unknown as globalThis.WebSocket,
   });
-  const client = new SubscriptionClient({ transport }) as unknown as Record<
-    string,
-    (
-      params: Record<string, unknown>,
-      listener: (data: unknown) => void,
-    ) => Promise<{ unsubscribe: () => Promise<void> }>
-  >;
+  const subConfig = { transport };
   return {
-    subscribe: (type, params, listener) => client[type](params, listener),
+    subscribe: (type, params, listener) => {
+      const method = RUNNER_SUBSCRIPTIONS[
+        type as keyof typeof RUNNER_SUBSCRIPTIONS
+      ] as unknown as RunnerSubscriptionMethod | undefined;
+      if (!method)
+        throw new AgentCliError(
+          'CONFIG_INVALID',
+          `Unsupported subscription: ${type}`,
+        );
+      return method(subConfig, params, listener);
+    },
     onState: (listener) =>
       transport.events.addEventListener('connectionstatechange', (event) =>
         listener(event.detail),

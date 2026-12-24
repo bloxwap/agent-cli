@@ -1,8 +1,7 @@
 'use client';
 
 import { useRef } from 'react';
-import { useDocsSearch } from 'fumadocs-core/search/client';
-import { staticClient } from 'fumadocs-core/search/client/orama-static';
+import { useStaticSearch } from 'fumadocs-core/search/client/orama-static';
 import {
   SearchDialog, SearchDialogClose, SearchDialogContent, SearchDialogHeader,
   SearchDialogIcon, SearchDialogInput, SearchDialogList, SearchDialogOverlay,
@@ -18,15 +17,13 @@ function NoResults() {
   </div>;
 }
 
-const searchClient = staticClient({ from: assetUrl('/search.json') });
-
 export default function StaticSearch(props: SharedProps) {
   const openerRef = useRef<HTMLElement | null>(null);
-  const { search, setSearch, query } = useDocsSearch({
-    client: searchClient,
+  const { search, onSearchChange, isLoading, data, error } = useStaticSearch({
+    from: assetUrl('/search.json'),
   });
   return (
-    <SearchDialog search={search} onSearchChange={setSearch} isLoading={query.isLoading} {...props}>
+    <SearchDialog search={search} onSearchChange={onSearchChange} isLoading={isLoading} data={data} {...props}>
       <SearchDialogOverlay />
       <SearchDialogContent
         className="search-dialog"
@@ -47,14 +44,14 @@ export default function StaticSearch(props: SharedProps) {
           <SearchDialogInput aria-label="Search documentation" />
           <SearchDialogClose />
         </SearchDialogHeader>
-        <span role="status" className="hig-sr-only">{query.isLoading ? 'Searching documentation...' : ''}</span>
-        {query.error
+        <span role="status" className="hig-sr-only">{isLoading ? 'Searching documentation...' : ''}</span>
+        {error
           ? <div className="search-state">
             <Alert title="Search is unavailable" severity="error">
               <p>Use the documentation navigation, or open <a className="hig-link" href={assetUrl('/llms.txt')}>llms.txt</a> for a plain list of pages.</p>
             </Alert>
           </div>
-          : <SearchDialogList className="search-results" items={query.data === 'empty' ? null : query.data} Empty={NoResults} />}
+          : <SearchDialogList className="search-results" items={data?.items ?? null} Empty={NoResults} />}
       </SearchDialogContent>
     </SearchDialog>
   );

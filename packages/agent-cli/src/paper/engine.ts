@@ -1,7 +1,8 @@
 import { stat } from 'node:fs/promises';
-import { SubscriptionClient } from '@bloxwap/hyperliquid/api/subscription/client';
+import { bbo } from '@bloxwap/hyperliquid/api/subscription/bbo';
+import { l2Book } from '@bloxwap/hyperliquid/api/subscription/l2Book';
+import { trades } from '@bloxwap/hyperliquid/api/subscription/trades';
 import { WebSocketTransport } from '@bloxwap/hyperliquid/transport/websocket';
-import WebSocket from 'ws';
 import { health } from '../runner/health.js';
 import { AgentCliError, normalizeError } from '../errors/index.js';
 import { parseUsdc } from '../funding/amounts.js';
@@ -634,22 +635,31 @@ export class PaperEngine {
     await this.flushPendingMarket();
   }
 }
+const PAPER_SUBSCRIPTIONS = { l2Book, trades, bbo } as const;
+type PaperSubscriptionMethod = (
+  config: { transport: WebSocketTransport },
+  params: Record<string, unknown>,
+  listener: (data: unknown) => void,
+) => Promise<{ unsubscribe: () => Promise<void> }>;
+
 export function paperBackend(): Backend {
   const transport = new WebSocketTransport({
     isTestnet: false, // paper trading always reads mainnet public data
     resubscribe: true,
-    webSocketFactory: (url, protocols) =>
-      new WebSocket(url, protocols) as unknown as globalThis.WebSocket,
   });
-  const client = new SubscriptionClient({ transport }) as unknown as Record<
-    string,
-    (
-      params: Record<string, unknown>,
-      listener: (data: unknown) => void,
-    ) => Promise<{ unsubscribe: () => Promise<void> }>
-  >;
+  const config = { transport };
   return {
-    subscribe: (type, params, listener) => client[type](params, listener),
+    subscribe: (type, params, listener) => {
+      const method = PAPER_SUBSCRIPTIONS[
+        type as keyof typeof PAPER_SUBSCRIPTIONS
+      ] as unknown as PaperSubscriptionMethod | undefined;
+      if (!method)
+        throw new AgentCliError(
+          'CONFIG_INVALID',
+          `Unsupported paper subscription: ${type}`,
+        );
+      return method(config, params, listener);
+    },
     onState: (listener) =>
       transport.events.addEventListener('connectionstatechange', (event) =>
         listener(event.detail),
