@@ -16,7 +16,6 @@ export interface RiskState {
   dailyLoss: string;
   openOrders: number;
   marketMaxLeverage: number;
-  pendingSize?: string;
   pendingBuySize?: string;
   pendingSellSize?: string;
 }
@@ -78,13 +77,8 @@ export function evaluateRisk(
       (absolute(position) -
         (size > absolute(position) ? absolute(position) : size))
     : position + signed;
-  const legacy = decimal(state.pendingSize ?? '0');
-  const buys = decimal(
-    state.pendingBuySize ?? (legacy > 0n ? state.pendingSize! : '0'),
-  );
-  const sells = decimal(
-    state.pendingSellSize ?? (legacy < 0n ? state.pendingSize!.slice(1) : '0'),
-  );
+  const buys = decimal(state.pendingBuySize ?? '0');
+  const sells = decimal(state.pendingSellSize ?? '0');
   const long = absolute(effective + buys),
     short = absolute(effective - sells);
   const projected = long > short ? long : short;

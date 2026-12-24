@@ -137,11 +137,7 @@ export async function readLock(path: string): Promise<LockRecord | null> {
 
 export type HolderState = 'live' | 'dead' | 'reused' | 'unknown';
 
-export function holderState(
-  record: LockRecord,
-  now = Date.now(),
-  staleMs = LOCK_STALE_MS,
-): HolderState {
+export function holderState(record: LockRecord): HolderState {
   const life = pidLiveness(record.pid);
   if (life === 'dead') return 'dead';
   if (life === 'alive') {
@@ -149,8 +145,6 @@ export function holderState(
     if (started != null && started > record.createdAt + 5_000) return 'reused';
     return 'live';
   }
-  void now;
-  void staleMs;
   return 'unknown';
 }
 

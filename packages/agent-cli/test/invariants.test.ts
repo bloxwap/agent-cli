@@ -14,11 +14,16 @@ import {
 import {
   AuditStore,
   auditFill,
+  auditedAction,
   readAudit,
   verifyAudit,
 } from '../src/core/audit.js';
-import { intentForFill } from '../src/core/audit.js';
-import { auditedAction } from '../src/core/audit.js';
+import { responseOids } from '../src/core/idempotency.js';
+import {
+  bindOrderIdentity,
+  operationForFill,
+  updateOrderRecord,
+} from '../src/core/operations.js';
 import { EventStore, readEvents } from '../src/runner/events.js';
 import { Runner } from '../src/runner/lifecycle.js';
 import { rpcAuth, rpcServer, rpcCall, socketPath } from '../src/runner/rpc.js';
@@ -645,34 +650,42 @@ test('fill linkage compares order ids exactly', async () => {
   const response = (oid: number) => ({
     result: { response: { data: { statuses: [{ resting: { oid } }] } } },
   });
-  const entries = [
-    {
-      seq: 1,
-      timestamp: '',
-      intentId: 'twelve',
-      stage: 'response',
-      data: response(12),
-      previousHash: '',
-      hash: '',
-    },
-    {
-      seq: 2,
-      timestamp: '',
-      intentId: 'onetwothree',
-      stage: 'response',
-      data: response(123),
-      previousHash: '',
-      hash: '',
-    },
-  ];
-  expect(intentForFill(entries, { oid: 12 })?.intentId).toBe('twelve');
-  expect(intentForFill([...entries].reverse(), { oid: 12 })?.intentId).toBe(
+  const config = migrate({
+    network: 'testnet',
+    masterAddress: '0x' + '1'.repeat(40),
+  });
+  const twelve = await bindOrderIdentity(config, {
+    intentId: 'twelve',
+    coin: 'BTC',
+    size: '1',
+  });
+  twelve.state = 'complete';
+  twelve.result = response(12);
+  await updateOrderRecord(twelve);
+
+  const oneTwoThree = await bindOrderIdentity(config, {
+    intentId: 'onetwothree',
+    coin: 'BTC',
+    size: '2',
+  });
+  oneTwoThree.state = 'complete';
+  oneTwoThree.result = response(123);
+  await updateOrderRecord(oneTwoThree);
+
+  expect(responseOids(response(12))).toEqual([12]);
+  expect(responseOids(response(123))).toEqual([123]);
+  expect((await operationForFill(twelve.scope, { oid: 12 }))?.intentId).toBe(
     'twelve',
   );
-  await auditFill({ oid: 12, tid: 12, cloid: undefined });
+  expect(
+    (await operationForFill(twelve.scope, { oid: 123 }))?.intentId,
+  ).toBe('onetwothree');
+  expect(await operationForFill(twelve.scope, { oid: 1 })).toBeNull();
+
+  await auditFill({ oid: 12, tid: 12, scope: twelve.scope, cloid: undefined });
   const recorded = (await readAudit()).filter(
     (entry) =>
       entry.stage === 'fill' && (entry.data as { tid?: number }).tid === 12,
   );
-  expect(recorded.at(-1)?.intentId).not.toBe('onetwothree');
+  expect(recorded.at(-1)?.intentId).toBe('twelve');
 });

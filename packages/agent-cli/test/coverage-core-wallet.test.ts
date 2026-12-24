@@ -510,7 +510,7 @@ describe('core/retry coverage', () => {
 });
 
 describe('core/risk coverage', () => {
-  test('covers negative decimal parsing, unbounded maxLeverage fallback, non-positive size/price, short reduceOnly, and legacy pending sizes', () => {
+  test('covers negative decimal parsing, unbounded maxLeverage fallback, non-positive size/price, and short reduceOnly', () => {
     const baseConfig = makeConfig({
       limits: { maxPositionNotional: 100_000 },
     });
@@ -593,36 +593,6 @@ describe('core/risk coverage', () => {
           dailyLoss: '0',
           openOrders: 0,
           marketMaxLeverage: 5,
-        },
-      ).allowed,
-    ).toBe(true);
-
-    // Legacy positive pendingSize (pendingBuySize undefined)
-    expect(
-      evaluateRisk(
-        baseConfig,
-        { coin: 'BTC', size: '1', price: '100', side: 'buy', leverage: 1 },
-        {
-          positionSize: '0',
-          dailyLoss: '0',
-          openOrders: 0,
-          marketMaxLeverage: 5,
-          pendingSize: '0.5',
-        },
-      ).allowed,
-    ).toBe(true);
-
-    // Legacy negative pendingSize (pendingSellSize undefined)
-    expect(
-      evaluateRisk(
-        baseConfig,
-        { coin: 'BTC', size: '1', price: '100', side: 'sell', leverage: 1 },
-        {
-          positionSize: '0',
-          dailyLoss: '0',
-          openOrders: 0,
-          marketMaxLeverage: 5,
-          pendingSize: '-0.5',
         },
       ).allowed,
     ).toBe(true);
