@@ -14,9 +14,25 @@ interface LogFilter {
   requestId?: string;
 }
 
+function parseLogLine(raw: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+      return null;
+    return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
 function matchesLog(line: Record<string, unknown>, options: LogFilter) {
+  const lineLevel =
+    typeof line.level === 'string' && Object.hasOwn(levels, line.level)
+      ? levels[line.level as Level]
+      : undefined;
   return (
-    (!options.level || levels[line.level as Level] >= levels[options.level]) &&
+    (!options.level ||
+      (lineLevel !== undefined && lineLevel >= levels[options.level])) &&
     (!options.since || String(line.time) >= options.since) &&
     (!options.requestId || line.requestId === options.requestId)
   );
@@ -55,8 +71,8 @@ export async function readLogs(
     for (let i = 0; i < rawLines.length - 1; i++) {
       const raw = rawLines[i];
       if (!raw) continue;
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      if (matchesLog(parsed, options)) matched.push(parsed);
+      const parsed = parseLogLine(raw);
+      if (parsed && matchesLog(parsed, options)) matched.push(parsed);
     }
   }
   matched.sort(compareTime);
@@ -150,8 +166,8 @@ register('logs', {
           if (info.size > entry.offset) {
             for (const raw of await readAppendedLines(filePath, entry)) {
               if (!raw) continue;
-              const parsed = JSON.parse(raw) as Record<string, unknown>;
-              if (matchesLog(parsed, filter)) batch.push(parsed);
+              const parsed = parseLogLine(raw);
+              if (parsed && matchesLog(parsed, filter)) batch.push(parsed);
             }
           }
         }

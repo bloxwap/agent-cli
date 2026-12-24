@@ -1398,7 +1398,7 @@ describe('wallet/eoa, expiry, policy, safety, secret, and signer coverage', () =
       await writeFile(corruptPath, '{corrupt', 'utf8');
       await expect(
         expiryWarnings(dueConfig, { path: corruptPath }),
-      ).rejects.toThrow(SyntaxError);
+      ).rejects.toMatchObject({ code: 'CONFIG_INVALID' });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

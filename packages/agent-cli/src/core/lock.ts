@@ -21,6 +21,7 @@ const heldLocks = new AsyncLocalStorage<Set<string>>();
 // A live or unverified holder is never evicted. This is the acquisition
 // timeout; elapsed time alone is never evidence that a holder is dead.
 const LOCK_STALE_MS = 120_000;
+const MAX_PID = 0x7fff_ffff;
 
 interface LockRecord {
   pid: number;
@@ -29,7 +30,7 @@ interface LockRecord {
 }
 
 export function pidLiveness(pid: number): 'alive' | 'dead' | 'unknown' {
-  if (!Number.isInteger(pid) || pid <= 0) return 'dead';
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > MAX_PID) return 'dead';
   try {
     process.kill(pid, 0);
     return 'alive';
@@ -90,20 +91,27 @@ export function parseLock(raw: string, mtimeMs: number): LockRecord | null {
     if (
       parsed &&
       typeof parsed.pid === 'number' &&
-      Number.isInteger(parsed.pid) &&
-      parsed.pid > 0
+      Number.isSafeInteger(parsed.pid) &&
+      parsed.pid > 0 &&
+      parsed.pid <= MAX_PID
     )
       return {
         pid: parsed.pid,
         createdAt:
-          typeof parsed.createdAt === 'number' ? parsed.createdAt : mtimeMs,
+          typeof parsed.createdAt === 'number' &&
+          Number.isFinite(parsed.createdAt)
+            ? parsed.createdAt
+            : mtimeMs,
         token: typeof parsed.token === 'string' ? parsed.token : '',
       };
   } catch {
     // Legacy locks stored only the PID.
   }
-  if (/^\d+$/.test(trimmed))
-    return { pid: Number(trimmed), createdAt: mtimeMs, token: '' };
+  if (/^\d+$/.test(trimmed)) {
+    const pid = Number(trimmed);
+    if (Number.isSafeInteger(pid) && pid > 0 && pid <= MAX_PID)
+      return { pid, createdAt: mtimeMs, token: '' };
+  }
   return null;
 }
 
@@ -116,9 +124,11 @@ export async function readLock(path: string): Promise<LockRecord | null> {
       if (
         parsed &&
         typeof parsed.pid === 'number' &&
-        Number.isInteger(parsed.pid) &&
+        Number.isSafeInteger(parsed.pid) &&
         parsed.pid > 0 &&
-        typeof parsed.createdAt === 'number'
+        parsed.pid <= MAX_PID &&
+        typeof parsed.createdAt === 'number' &&
+        Number.isFinite(parsed.createdAt)
       )
         return {
           pid: parsed.pid,
@@ -231,12 +241,15 @@ export async function acquireFileLock(
   inputPath: string,
   options: { staleMs?: number } = {},
 ): Promise<FileLease> {
+  const staleMs = options.staleMs ?? LOCK_STALE_MS;
+  if (!Number.isFinite(staleMs) || staleMs < 0)
+    throw new AgentCliError('CONFIG_INVALID', 'Invalid lock timeout');
   const lockPath = resolve(inputPath);
   const directory = `${lockPath}.claims`;
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await chmod(directory, 0o700);
   await chmod(dirname(lockPath), 0o700);
-  const deadline = Date.now() + (options.staleMs ?? LOCK_STALE_MS);
+  const deadline = Date.now() + staleMs;
   const claim: Claim = {
     pid: process.pid,
     createdAt: Date.now(),

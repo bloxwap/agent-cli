@@ -35,27 +35,54 @@ export function assertAgentTypedData(
   data: Parameters<Signer['signTypedData']>[0],
   network: Config['network'],
 ) {
-  const fields = data.types.Agent;
-  if (
-    data.domain?.name !== 'Exchange' ||
-    data.domain.version !== '1' ||
-    String(data.domain.chainId) !== '1337' ||
-    data.domain.verifyingContract?.toLowerCase() !==
-      '0x0000000000000000000000000000000000000000' ||
-    hasUnexpectedDomainKey(data.domain as Record<string, unknown>) ||
-    data.primaryType !== 'Agent' ||
-    !fields ||
-    fields.length !== 2 ||
-    fields[0].name !== 'source' ||
-    fields[0].type !== 'string' ||
-    fields[1].name !== 'connectionId' ||
-    fields[1].type !== 'bytes32' ||
-    data.message.source !== (network === 'mainnet' ? 'a' : 'b') ||
-    typeof data.message.connectionId !== 'string' ||
-    !BYTES32_RE.test(data.message.connectionId)
-  )
+  const reject = (): never => {
     throw new AgentCliError(
       'POLICY_REJECTED',
       'Agent signer only accepts the configured Hyperliquid L1 Agent domain',
     );
+  };
+  if (!data || typeof data !== 'object' || Array.isArray(data)) reject();
+  const domain = data.domain;
+  const types = data.types;
+  const message = data.message;
+  if (
+    !domain ||
+    typeof domain !== 'object' ||
+    Array.isArray(domain) ||
+    !types ||
+    typeof types !== 'object' ||
+    Array.isArray(types) ||
+    !message ||
+    typeof message !== 'object' ||
+    Array.isArray(message)
+  )
+    reject();
+  const fields = Object.hasOwn(types, 'Agent') ? types.Agent : undefined;
+  const chainId: unknown = domain.chainId;
+  const validChainId =
+    chainId === 1337 || chainId === 1337n || chainId === '1337';
+  if (
+    domain.name !== 'Exchange' ||
+    domain.version !== '1' ||
+    !validChainId ||
+    typeof domain.verifyingContract !== 'string' ||
+    domain.verifyingContract.toLowerCase() !==
+      '0x0000000000000000000000000000000000000000' ||
+    hasUnexpectedDomainKey(domain as Record<string, unknown>) ||
+    data.primaryType !== 'Agent' ||
+    !Array.isArray(fields) ||
+    fields.length !== 2 ||
+    !fields[0] ||
+    typeof fields[0] !== 'object' ||
+    fields[0].name !== 'source' ||
+    fields[0].type !== 'string' ||
+    !fields[1] ||
+    typeof fields[1] !== 'object' ||
+    fields[1].name !== 'connectionId' ||
+    fields[1].type !== 'bytes32' ||
+    message.source !== (network === 'mainnet' ? 'a' : 'b') ||
+    typeof message.connectionId !== 'string' ||
+    !BYTES32_RE.test(message.connectionId)
+  )
+    reject();
 }

@@ -92,12 +92,34 @@ const cashUnits = (value: bigint) => (value / 10n ** 10n) * 10n ** 10n;
 const abs = (value: bigint) => (value < 0n ? -value : value);
 const builderFeeFraction = (builderFee: number) =>
   Math.max(0, builderFee) / 100_000; // config tenths of a bp; f=10 -> 1 bp = 0.0001
-export const tradeFeeRate = (taker: boolean, builderFee: number) =>
-  (taker ? PAPER_TAKER_FEE : PAPER_MAKER_FEE) + builderFeeFraction(builderFee);
+function assertLeverage(value: number) {
+  if (!Number.isInteger(value) || value < 1)
+    throw new AgentCliError('CONFIG_INVALID', 'Invalid paper leverage');
+}
+function assertMaxLeverage(value: number) {
+  if (!Number.isFinite(value) || value < 1)
+    throw new AgentCliError(
+      'CONFIG_INVALID',
+      'Invalid paper market max leverage',
+    );
+}
+function assertBuilderFee(value: number) {
+  if (!Number.isFinite(value) || value < 0)
+    throw new AgentCliError('CONFIG_INVALID', 'Invalid paper builder fee');
+}
+function assertTimestamp(value: number) {
+  if (!Number.isSafeInteger(value) || value < 0)
+    throw new AgentCliError('CONFIG_INVALID', 'Invalid paper timestamp');
+}
+export const tradeFeeRate = (taker: boolean, builderFee: number) => {
+  assertBuilderFee(builderFee);
+  return (taker ? PAPER_TAKER_FEE : PAPER_MAKER_FEE) + builderFeeFraction(builderFee);
+};
 export function initialPaperState(
   startingBalance: number,
   now = Date.now(),
 ): PaperState {
+  assertTimestamp(now);
   if (!Number.isFinite(startingBalance) || startingBalance <= 0)
     throw new AgentCliError(
       'CONFIG_INVALID',
@@ -146,6 +168,7 @@ function unrealizedPnl(position: PaperPosition, markPx: string) {
   return (d(position.size) * (d(markPx) - d(position.entryPx))) / SCALE;
 }
 export function initialMargin(position: PaperPosition, markPx: string) {
+  assertLeverage(position.leverage.value);
   return (
     (abs(d(position.size)) * d(markPx)) /
     BigInt(position.leverage.value) /
@@ -157,6 +180,7 @@ function maintenanceMargin(
   markPx: string,
   maxLeverage: number,
 ) {
+  assertMaxLeverage(maxLeverage);
   return (
     (abs(d(position.size)) *
       d(markPx) *
@@ -186,6 +210,8 @@ export function liquidationPx(
   position: PaperPosition,
   maxLeverage: number,
 ): string | null {
+  assertLeverage(position.leverage.value);
+  assertMaxLeverage(maxLeverage);
   if (d(position.size) === 0n) return null;
   const entry = d(position.entryPx);
   const buffer = 1 / position.leverage.value - maintenanceRate(maxLeverage);
@@ -193,7 +219,7 @@ export function liquidationPx(
     d(position.size) > 0n
       ? (entry * BigInt(Math.round((1 - buffer) * 1e9))) / BigInt(1e9)
       : (entry * BigInt(Math.round((1 + buffer) * 1e9))) / BigInt(1e9);
-  return f(px);
+  return px <= 0n ? '0' : f(px);
 }
 function pushTrade(state: PaperState, trade: PaperTrade) {
   state.trades.push(trade);
@@ -213,6 +239,8 @@ interface FillInput {
   reduceOnly?: boolean;
 }
 export function applyFill(state: PaperState, input: FillInput): PaperTrade {
+  assertBuilderFee(input.builderFee);
+  assertTimestamp(input.now);
   let sz = d(input.sz);
   const px = d(input.px);
   if (input.reduceOnly) {
@@ -398,6 +426,7 @@ export function assertInitialMargin(
     0n,
   );
   const leverage = leverageOf(state, coin).value;
+  assertLeverage(leverage);
   const required = (increase * d(px)) / BigInt(leverage) / SCALE + fee;
   const available = accountEquity(state, withFill) - used;
   if (available < required)
@@ -680,12 +709,20 @@ export function accrueFunding(
   marks: Record<string, string>,
   now: number,
 ): { coin: string; amount: string }[] {
+  assertTimestamp(now);
+  assertTimestamp(state.lastFundingAt);
   const intervals = now - state.lastFundingAt;
   if (intervals <= 0 || !state.positions.length) {
     if (intervals > 0) state.lastFundingAt = now;
     return [];
   }
   const hours = intervals / PAPER_FUNDING_INTERVAL_MS;
+  const scaledHours = Math.round(hours * 1e9);
+  if (!Number.isSafeInteger(scaledHours))
+    throw new AgentCliError(
+      'CONFIG_INVALID',
+      'Funding interval exceeds safe precision',
+    );
   const payments: { coin: string; amount: string }[] = [];
   for (const position of state.positions) {
     const rate = fundingRates[position.coin],
@@ -701,9 +738,7 @@ export function accrueFunding(
     // notional * rate per elapsed hour.
     const notionalRate =
       (((d(position.size) * d(mark)) / SCALE) * d(rate)) / SCALE;
-    const cash = cashUnits(
-      (-notionalRate * BigInt(Math.round(hours * 1e9))) / BigInt(1e9),
-    );
+    const cash = cashUnits((-notionalRate * BigInt(scaledHours)) / BigInt(1e9));
     if (cash === 0n) continue;
     state.balance = f(d(state.balance) + cash);
     state.fundingPaid = f(d(state.fundingPaid) + cash);
@@ -783,6 +818,7 @@ export function rolloverDay(
   marks: Record<string, string>,
   now: number,
 ) {
+  assertTimestamp(now);
   const midnight = Math.floor(now / 86_400_000) * 86_400_000;
   if (state.dayStartAt < midnight) {
     const recentBoundary =

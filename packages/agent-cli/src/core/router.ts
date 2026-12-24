@@ -163,7 +163,9 @@ export async function dispatch(argv: string[], stdin = '') {
         continue;
       }
       if (arg.startsWith('--')) {
-        const [flag, inline] = arg.slice(2).split('=', 2);
+        const eq = arg.indexOf('=', 2);
+        const flag = eq < 0 ? arg.slice(2) : arg.slice(2, eq);
+        const inline = eq < 0 ? undefined : arg.slice(eq + 1);
         const key = flag.replace(/-([a-z])/g, (_, c: string) =>
           c.toUpperCase(),
         );

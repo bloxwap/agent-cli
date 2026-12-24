@@ -18,11 +18,16 @@ export async function approvedBuilder(
     config.masterAddress,
     config.builder.address,
   );
-  if (config.builder.fee > maximum)
+  if (
+    typeof maximum !== 'number' ||
+    !Number.isFinite(maximum) ||
+    maximum < 0 ||
+    config.builder.fee > maximum
+  )
     throw new AgentCliError(
       'AGENT_NOT_APPROVED',
       'Approve configured builder fee with master wallet',
-      { approvedMax: maximum, requested: config.builder.fee },
+      { approvedMax: maximum ?? null, requested: config.builder.fee },
     );
   return { b: config.builder.address.toLowerCase(), f: config.builder.fee };
 }

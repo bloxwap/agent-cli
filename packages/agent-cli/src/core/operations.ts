@@ -66,22 +66,49 @@ async function read<T>(path: string, schema: z.ZodType<T>): Promise<T | null> {
   }
 }
 export function requestDigest(input: Record<string, unknown>) {
-  const canonical = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.map(canonical);
-    if (value && typeof value === 'object')
-      return Object.fromEntries(
-        Object.entries(value)
-          .filter(([, value]) => value !== undefined)
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([key, value]) => [key, canonical(value)]),
+  const seen = new WeakSet<object>();
+  const canonical = (value: unknown, depth: number): unknown => {
+    if (typeof value === 'bigint')
+      throw new AgentCliError(
+        'CONFIG_INVALID',
+        'Order request cannot contain BigInt values',
       );
-    return value;
+    if (!value || typeof value !== 'object') return value;
+    if (depth > 64)
+      throw new AgentCliError(
+        'CONFIG_INVALID',
+        'Order request nesting exceeds maximum depth',
+      );
+    if (seen.has(value))
+      throw new AgentCliError(
+        'CONFIG_INVALID',
+        'Order request contains circular references',
+      );
+    seen.add(value);
+    try {
+      if (Array.isArray(value))
+        return value.map((item) => canonical(item, depth + 1));
+      const out: Record<string, unknown> = {};
+      for (const [key, entry] of Object.entries(value)
+        .filter(([, entry]) => entry !== undefined)
+        .sort(([a], [b]) => a.localeCompare(b))) {
+        Object.defineProperty(out, key, {
+          value: canonical(entry, depth + 1),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+      return out;
+    } finally {
+      seen.delete(value);
+    }
   };
   const { intentId, intent, cloid, ...body } = input;
   void intentId;
   void intent;
   void cloid;
-  return hash(JSON.stringify(canonical(body)));
+  return hash(JSON.stringify(canonical(body, 0)));
 }
 export async function orderRecord(scope: string, cloid: string) {
   if (!/^0x[\da-f]{32}$/i.test(cloid))

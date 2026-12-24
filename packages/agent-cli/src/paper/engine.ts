@@ -305,27 +305,49 @@ export class PaperEngine {
     }
   }
   private async handleMessage(type: string, coin: string, message: unknown) {
+    if (!message || typeof message !== 'object')
+      throw new AgentCliError(
+        'UPSTREAM_ERROR',
+        'Invalid paper market message',
+      );
     if (type === 'trades') {
-      const rawTrades = Array.isArray(message)
-        ? message
-        : ((message as { trades?: TradeMessage[] }).trades ?? []);
+      const container = message as { trades?: unknown };
+      let rawTrades: unknown[];
+      if (Array.isArray(message)) rawTrades = message;
+      else if (container.trades === undefined) rawTrades = [];
+      else if (Array.isArray(container.trades)) rawTrades = container.trades;
+      else
+        throw new AgentCliError(
+          'UPSTREAM_ERROR',
+          'Invalid paper trade message',
+        );
       const freshTrades: { px: string; time: number }[] = [];
-      for (const trade of rawTrades as TradeMessage[])
+      for (const entry of rawTrades) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry))
+          throw new AgentCliError(
+            'UPSTREAM_ERROR',
+            'Invalid paper trade message',
+          );
+        const trade = entry as Partial<TradeMessage>;
         if (
           trade.coin === coin &&
-          trade.time !== undefined &&
+          typeof trade.px === 'string' &&
+          typeof trade.time === 'number' &&
           this.fresh(trade.time)
         )
           freshTrades.push({ px: trade.px, time: trade.time });
+      }
       if (freshTrades.length) await this.match(coin, freshTrades);
       return;
     }
-    const value = message as BookMessage & {
+    if (Array.isArray(message))
+      throw new AgentCliError('UPSTREAM_ERROR', 'Invalid paper book message');
+    const value = message as Partial<BookMessage> & {
       bbo?: ({ px: string; sz: string } | null)[];
     };
     if (
       value.coin !== coin ||
-      value.time === undefined ||
+      typeof value.time !== 'number' ||
       !this.fresh(value.time) ||
       value.time < (this.bookTimes.get(coin) ?? 0)
     )
@@ -340,22 +362,47 @@ export class PaperEngine {
           value.bbo[1] ? [value.bbo[1]] : [],
         ],
       });
-    } else this.applyBookMessage(coin, value);
+    } else this.applyBookMessage(coin, value as BookMessage);
     await this.match(coin);
   }
   private fresh(time: number) {
     return Number.isSafeInteger(time) && Math.abs(Date.now() - time) <= 5_000;
   }
   private buildSide(
-    input: { px: string; sz: string }[],
+    input: unknown,
     descending: boolean,
   ): { levels: BookLevel[]; prices: bigint[] } {
+    if (!Array.isArray(input))
+      throw new AgentCliError(
+        'UPSTREAM_ERROR',
+        'Invalid or unordered paper book',
+      );
     const levels: BookLevel[] = [];
     const prices: bigint[] = [];
     let previous: bigint | undefined;
-    for (const level of input) {
-      const px = parseUsdc(level.px, 18);
-      const sz = parseUsdc(level.sz, 18);
+    for (const raw of input) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+        throw new AgentCliError(
+          'UPSTREAM_ERROR',
+          'Invalid or unordered paper book',
+        );
+      const level = raw as { px?: unknown; sz?: unknown };
+      if (typeof level.px !== 'string' || typeof level.sz !== 'string')
+        throw new AgentCliError(
+          'UPSTREAM_ERROR',
+          'Invalid or unordered paper book',
+        );
+      let px: bigint;
+      let sz: bigint;
+      try {
+        px = parseUsdc(level.px, 18);
+        sz = parseUsdc(level.sz, 18);
+      } catch {
+        throw new AgentCliError(
+          'UPSTREAM_ERROR',
+          'Invalid or unordered paper book',
+        );
+      }
       if (
         px <= 0n ||
         sz < 0n ||
@@ -374,6 +421,15 @@ export class PaperEngine {
   }
   private applyBookMessage(coin: string, message: BookMessage) {
     if (message.side) {
+      if (
+        (message.side !== 'B' && message.side !== 'A') ||
+        !Array.isArray(message.levels) ||
+        (message.levels[0] !== undefined && !Array.isArray(message.levels[0]))
+      )
+        throw new AgentCliError(
+          'UPSTREAM_ERROR',
+          'Invalid or unordered paper book',
+        );
       const book = this.books.get(coin) ?? {
         bids: [],
         asks: [],
@@ -383,9 +439,29 @@ export class PaperEngine {
       const isBid = message.side === 'B';
       const levels = isBid ? book.bids : book.asks;
       const prices = isBid ? book.bidPx : book.askPx;
-      for (const level of message.levels[0] ?? []) {
-        const px = parseUsdc(level.px, 18);
-        const sz = parseUsdc(level.sz, 18);
+      for (const raw of message.levels[0] ?? []) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+          throw new AgentCliError(
+            'UPSTREAM_ERROR',
+            'Invalid or unordered paper book',
+          );
+        const level = raw as { px?: unknown; sz?: unknown };
+        if (typeof level.px !== 'string' || typeof level.sz !== 'string')
+          throw new AgentCliError(
+            'UPSTREAM_ERROR',
+            'Invalid or unordered paper book',
+          );
+        let px: bigint;
+        let sz: bigint;
+        try {
+          px = parseUsdc(level.px, 18);
+          sz = parseUsdc(level.sz, 18);
+        } catch {
+          throw new AgentCliError(
+            'UPSTREAM_ERROR',
+            'Invalid or unordered paper book',
+          );
+        }
         if (px <= 0n || sz < 0n)
           throw new AgentCliError(
             'UPSTREAM_ERROR',

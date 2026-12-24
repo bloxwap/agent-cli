@@ -45,13 +45,36 @@ export class AgentCliError extends Error {
     return this.code === 'CONFIG_INVALID' ? 2 : this.retryable ? 75 : 1;
   }
 }
+function safeStringifyError(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  if (
+    typeof error === 'number' ||
+    typeof error === 'boolean' ||
+    typeof error === 'bigint' ||
+    error === null ||
+    error === undefined
+  )
+    return String(error);
+  if (typeof error === 'symbol') return error.toString();
+  try {
+    const serialized = JSON.stringify(error, (_key, value) =>
+      typeof value === 'bigint' ? value.toString() : value,
+    );
+    if (serialized !== undefined) return serialized;
+  } catch {
+    // Fall through for circular structures.
+  }
+  try {
+    return Object.prototype.toString.call(error);
+  } catch {
+    return 'Unknown error';
+  }
+}
 export function normalizeError(error: unknown): AgentCliError {
   return error instanceof AgentCliError
     ? error
-    : new AgentCliError(
-        'INTERNAL',
-        error instanceof Error ? error.message : String(error),
-      );
+    : new AgentCliError('INTERNAL', safeStringifyError(error));
 }
 export const success = <T>(data: T, mode: Mode = 'live') => ({
   ok: true as const,

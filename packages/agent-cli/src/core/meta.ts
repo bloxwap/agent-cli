@@ -27,9 +27,14 @@ export class MetaCache {
     const run = (async () => {
       const meta = await this.fetchMeta();
       if (
+        !meta ||
+        typeof meta !== 'object' ||
         !Array.isArray(meta.universe) ||
         meta.universe.some(
           (market) =>
+            !market ||
+            typeof market !== 'object' ||
+            typeof market.name !== 'string' ||
             !market.name ||
             !Number.isInteger(market.szDecimals) ||
             market.szDecimals < 0 ||
@@ -74,18 +79,46 @@ export class MetaCache {
 }
 
 export function roundSize(size: string, szDecimals: number) {
-  if (!POSITIVE_DECIMAL_RE.test(size) || Number(size) <= 0)
+  if (
+    typeof size !== 'string' ||
+    !POSITIVE_DECIMAL_RE.test(size) ||
+    Number(size) <= 0
+  )
     throw new AgentCliError('INVALID_SIZE', 'Size must be positive');
-  const rounded = formatSize(size, szDecimals);
+  if (!Number.isInteger(szDecimals) || szDecimals < 0 || szDecimals > 6)
+    throw new AgentCliError('INVALID_SIZE', 'Invalid market size precision');
+  let rounded: string;
+  try {
+    rounded = formatSize(size, szDecimals);
+  } catch (error) {
+    throw new AgentCliError(
+      'INVALID_SIZE',
+      error instanceof Error ? error.message : 'Invalid size',
+    );
+  }
   if (Number(rounded) <= 0)
     throw new AgentCliError('INVALID_SIZE', 'Size rounds to zero');
   return rounded;
 }
 
 export function roundPrice(price: string, szDecimals: number) {
-  if (!POSITIVE_DECIMAL_RE.test(price) || Number(price) <= 0)
+  if (
+    typeof price !== 'string' ||
+    !POSITIVE_DECIMAL_RE.test(price) ||
+    Number(price) <= 0
+  )
     throw new AgentCliError('INVALID_PRICE', 'Price must be positive');
-  const rounded = formatPrice(price, szDecimals);
+  if (!Number.isInteger(szDecimals) || szDecimals < 0 || szDecimals > 6)
+    throw new AgentCliError('INVALID_PRICE', 'Invalid market price precision');
+  let rounded: string;
+  try {
+    rounded = formatPrice(price, szDecimals);
+  } catch (error) {
+    throw new AgentCliError(
+      'INVALID_PRICE',
+      error instanceof Error ? error.message : 'Invalid price',
+    );
+  }
   if (Number(rounded) <= 0)
     throw new AgentCliError('INVALID_PRICE', 'Price rounds to zero');
   return rounded;

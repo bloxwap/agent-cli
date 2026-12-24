@@ -97,7 +97,9 @@ export class Subscriptions {
           });
       });
       for (const name of subscriptionSet(this.runner.config)) {
-        const [type, coin] = name.split(':');
+        const colon = name.indexOf(':');
+        const type = colon < 0 ? name : name.slice(0, colon);
+        const coin = colon < 0 ? undefined : name.slice(colon + 1);
         const params = coin
           ? { coin }
           : type === 'allMids'
@@ -109,18 +111,32 @@ export class Subscriptions {
             this.lastMessage = Date.now();
             if (type === 'userFills') {
               this.enqueue(async () => {
-                for (const fill of (data as { fills: Fill[] }).fills)
-                  await this.fill(fill);
+                const fills =
+                  data && typeof data === 'object' && !Array.isArray(data)
+                    ? (data as { fills?: unknown }).fills
+                    : undefined;
+                if (!Array.isArray(fills))
+                  throw new AgentCliError(
+                    'UPSTREAM_ERROR',
+                    'Invalid userFills payload',
+                  );
+                for (const fill of fills) await this.fill(fill as Fill);
               });
             } else if (
               type === 'userEvents' &&
               data &&
               typeof data === 'object' &&
+              !Array.isArray(data) &&
               'fills' in data
             ) {
               this.enqueue(async () => {
-                for (const fill of (data as { fills: Fill[] }).fills)
-                  await this.fill(fill);
+                const fills = (data as { fills?: unknown }).fills;
+                if (!Array.isArray(fills))
+                  throw new AgentCliError(
+                    'UPSTREAM_ERROR',
+                    'Invalid userEvents payload',
+                  );
+                for (const fill of fills) await this.fill(fill as Fill);
               });
             } else if (type === 'orderUpdates') {
               this.enqueue(() => this.emit('order_update', data));
@@ -183,6 +199,9 @@ export class Subscriptions {
   }
   async fill(fill: Fill) {
     if (
+      !fill ||
+      typeof fill !== 'object' ||
+      Array.isArray(fill) ||
       !Number.isSafeInteger(fill.tid) ||
       fill.tid < 0 ||
       !Number.isSafeInteger(fill.time) ||
@@ -239,6 +258,11 @@ export function sdkBackend(config: Config): Backend {
           startTime,
           endTime,
         });
+        if (!Array.isArray(batch))
+          throw new AgentCliError(
+            'UPSTREAM_ERROR',
+            'Invalid fill backfill response',
+          );
         fills.push(...batch);
         if (batch.length < 2000) return fills;
         let last = -Infinity;

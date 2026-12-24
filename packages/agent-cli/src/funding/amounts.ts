@@ -14,7 +14,7 @@ function checkDecimals(decimals: number) {
 }
 export function parseUsdc(value: string, decimals: number): bigint {
   checkDecimals(decimals);
-  if (!DECIMAL_RE.test(value))
+  if (typeof value !== 'string' || !DECIMAL_RE.test(value))
     throw new AgentCliError(
       'INVALID_SIZE',
       'Expected nonnegative decimal string',

@@ -36,6 +36,7 @@ const PERMIT2_SINGLE_TYPES = new Set(['PermitSingle']);
 const PERMIT2_BATCH_TYPES = new Set(['PermitBatch']);
 const ALLOWED_POST_PATH_RE = /^\/(?:execute(?:\/|$)|authorize(?:\/|$))/;
 const ALLOWED_CHECK_PATH_RE = /^\/intents\/status(?:\/|$)/;
+const FORBIDDEN_TYPE_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -163,6 +164,11 @@ export function validateRelaySignaturePayload(
 
   const normalizedTypes: Record<string, { name: string; type: string }[]> = {};
   for (const [typeName, fields] of Object.entries(types)) {
+    if (FORBIDDEN_TYPE_NAMES.has(typeName))
+      throw new AgentCliError(
+        'POLICY_REJECTED',
+        'Funding signature EIP-712 contains forbidden type name',
+      );
     if (
       HYPERLIQUID_TYPE_RE.test(typeName) ||
       typeName.toLowerCase().includes('hyperliquid')
@@ -176,19 +182,24 @@ export function validateRelaySignaturePayload(
         'POLICY_REJECTED',
         'Funding signature EIP-712 types must map to field arrays',
       );
-    normalizedTypes[typeName] = fields.map((field) => {
-      if (
-        !isPlainRecord(field) ||
-        typeof field.name !== 'string' ||
-        !field.name ||
-        typeof field.type !== 'string' ||
-        !field.type
-      )
-        throw new AgentCliError(
-          'POLICY_REJECTED',
-          'Funding signature EIP-712 type field is invalid',
-        );
-      return { name: field.name, type: field.type };
+    Object.defineProperty(normalizedTypes, typeName, {
+      value: fields.map((field) => {
+        if (
+          !isPlainRecord(field) ||
+          typeof field.name !== 'string' ||
+          !field.name ||
+          typeof field.type !== 'string' ||
+          !field.type
+        )
+          throw new AgentCliError(
+            'POLICY_REJECTED',
+            'Funding signature EIP-712 type field is invalid',
+          );
+        return { name: field.name, type: field.type };
+      }),
+      enumerable: true,
+      writable: true,
+      configurable: true,
     });
   }
   if (!Object.prototype.hasOwnProperty.call(normalizedTypes, primaryType))
@@ -323,11 +334,16 @@ export function validateRelayEndpoint(
   base: string,
   kind: 'post' | 'check',
 ): URL {
-  const baseOrigin = new URL(base).origin;
   const rejectMessage =
     kind === 'post'
       ? 'Untrusted signature destination'
       : 'Untrusted signature status destination';
+  let baseOrigin: string;
+  try {
+    baseOrigin = new URL(base).origin;
+  } catch {
+    throw new AgentCliError('POLICY_REJECTED', rejectMessage);
+  }
   if (
     typeof endpoint !== 'string' ||
     !endpoint.startsWith('/') ||
@@ -345,11 +361,30 @@ export function validateRelayEndpoint(
     /[\u0000-\u001f\u007f]/.test(endpoint)
   )
     throw new AgentCliError('POLICY_REJECTED', rejectMessage);
-  const url = new URL(endpoint, base);
-  if (url.origin !== baseOrigin)
-    throw new AgentCliError('POLICY_REJECTED', rejectMessage);
   const rawPath = endpoint.split(/[?#]/, 1)[0];
-  if (rawPath.split('/').includes('..'))
+  if (/%2e|%2f|%5c/i.test(rawPath))
+    throw new AgentCliError('POLICY_REJECTED', rejectMessage);
+  let decodedPath: string;
+  try {
+    decodedPath = decodeURIComponent(rawPath);
+  } catch {
+    throw new AgentCliError('POLICY_REJECTED', rejectMessage);
+  }
+  if (
+    decodedPath.includes('\\') ||
+    /[\u0000-\u001f\u007f]/.test(decodedPath)
+  )
+    throw new AgentCliError('POLICY_REJECTED', rejectMessage);
+  const segments = decodedPath.split('/');
+  if (segments.includes('..') || segments.includes('.'))
+    throw new AgentCliError('POLICY_REJECTED', rejectMessage);
+  let url: URL;
+  try {
+    url = new URL(endpoint, base);
+  } catch {
+    throw new AgentCliError('POLICY_REJECTED', rejectMessage);
+  }
+  if (url.origin !== baseOrigin)
     throw new AgentCliError('POLICY_REJECTED', rejectMessage);
   const allowed =
     kind === 'post' ? ALLOWED_POST_PATH_RE : ALLOWED_CHECK_PATH_RE;

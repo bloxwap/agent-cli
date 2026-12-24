@@ -46,19 +46,29 @@ const digest = (value: unknown) =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 async function readAuditEntries(path: string): Promise<AuditEntry[]> {
+  let content: string;
   try {
-    return (await readFile(path, 'utf8'))
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => {
-        const raw = JSON.parse(line);
-        auditSchema.parse(raw);
-        return raw as AuditEntry;
-      });
+    content = await readFile(path, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
   }
+  return content
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      try {
+        const raw = JSON.parse(line);
+        auditSchema.parse(raw);
+        return raw as AuditEntry;
+      } catch {
+        throw new AgentCliError(
+          'CONFIG_INVALID',
+          'Corrupt audit journal record',
+          { path },
+        );
+      }
+    });
 }
 
 export async function readAudit(
@@ -105,7 +115,16 @@ export class AuditStore {
       if (!this.cached || this.cached.fingerprint !== fingerprint) {
         let last: AuditEntry | undefined;
         if (repaired.tail) {
-          const parsed = auditSchema.parse(JSON.parse(repaired.tail));
+          let parsed: z.infer<typeof auditSchema>;
+          try {
+            parsed = auditSchema.parse(JSON.parse(repaired.tail));
+          } catch {
+            throw new AgentCliError(
+              'CONFIG_INVALID',
+              'Corrupt audit journal tail',
+              { path: this.path },
+            );
+          }
           const { hash, ...payload } = parsed;
           if (digest(payload) !== hash)
             throw new AgentCliError(
@@ -141,7 +160,15 @@ export class AuditStore {
           entry = await appendOnce(this.path, eventId, make, {
             skipRepair: true,
           });
-          auditSchema.parse(entry);
+          try {
+            auditSchema.parse(entry);
+          } catch {
+            throw new AgentCliError(
+              'CONFIG_INVALID',
+              'Corrupt audit journal record',
+              { path: this.path },
+            );
+          }
         } else {
           entry = await make();
           auditSchema.parse(entry);

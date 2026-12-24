@@ -9,10 +9,52 @@ const SECRET_ENV_KEY_RE =
   /secret|token|authorization|private.?key|password|api.?key|auth.?key|app.?key/i;
 const SECRET_FIELD_KEY_RE =
   /secret|signature|token|authorization|private.?key|seed|mnemonic|password|app.?key|api.?key|auth.?key/i;
-const PEM_RE = /-----BEGIN [^-]+-----[\s\S]*?-----END [^-]+-----/g;
 const LONG_BASE64_RE = /[A-Za-z0-9+/]{80,}={0,2}/g;
 const LONG_HEX_RE = /(?:0x)?[a-fA-F0-9]{64,}/g;
 const BEARER_RE = /Bearer\s+\S+/gi;
+const MAX_REDACT_DEPTH = 64;
+
+function findPemMarker(
+  input: string,
+  prefix: string,
+  from: number,
+): { start: number; after: number } | null {
+  let pos = from;
+  while (pos < input.length) {
+    const start = input.indexOf(prefix, pos);
+    if (start < 0) return null;
+    const labelStart = start + prefix.length;
+    const close = input.indexOf('-----', labelStart);
+    if (close < 0) return null;
+    const dash = input.indexOf('-', labelStart);
+    if (close > labelStart && dash === close)
+      return { start, after: close + 5 };
+    pos = labelStart;
+  }
+  return null;
+}
+
+function redactPem(input: string): string {
+  if (!input.includes('-----BEGIN ') || !input.includes('-----END '))
+    return input;
+  let out = '';
+  let cursor = 0;
+  while (cursor < input.length) {
+    const begin = findPemMarker(input, '-----BEGIN ', cursor);
+    if (!begin) {
+      out += input.slice(cursor);
+      break;
+    }
+    const end = findPemMarker(input, '-----END ', begin.after);
+    if (!end) {
+      out += input.slice(cursor);
+      break;
+    }
+    out += input.slice(cursor, begin.start) + '[REDACTED]';
+    cursor = end.after;
+  }
+  return out;
+}
 
 let cachedEnvSignature = '';
 let cachedSecretKeys: string[] = [];
@@ -32,32 +74,53 @@ function envSecretValues(): string[] {
   return values;
 }
 
-function redactWith(value: unknown, secrets: string[]): unknown {
+function redactWith(
+  value: unknown,
+  secrets: string[],
+  seen: WeakSet<object>,
+  depth: number,
+): unknown {
   if (typeof value === 'string') {
     let safe = value;
     for (let i = 0; i < secrets.length; i++) {
       const secret = secrets[i];
       if (safe.includes(secret)) safe = safe.replaceAll(secret, '[REDACTED]');
     }
-    if (safe.length >= 27) safe = safe.replace(PEM_RE, '[REDACTED]');
+    if (safe.length >= 27) safe = redactPem(safe);
     if (safe.length >= 80) safe = safe.replace(LONG_BASE64_RE, '[REDACTED]');
     if (safe.length >= 64) safe = safe.replace(LONG_HEX_RE, '[REDACTED]');
     if (safe.length >= 7) safe = safe.replace(BEARER_RE, 'Bearer [REDACTED]');
     return safe;
   }
-  if (Array.isArray(value))
-    return value.map((item) => redactWith(item, secrets));
-  if (value && typeof value === 'object') {
+  if (typeof value === 'bigint') return value.toString();
+  if (!value || typeof value !== 'object') return value;
+  if (depth > MAX_REDACT_DEPTH) return '[MaxDepth]';
+  if (seen.has(value)) return '[Circular]';
+  seen.add(value);
+  try {
+    if (Array.isArray(value))
+      return value.map((item) => redactWith(item, secrets, seen, depth + 1));
     const out: Record<string, unknown> = {};
     for (const key in value as Record<string, unknown>) {
       if (!Object.hasOwn(value, key)) continue;
-      out[key] = SECRET_FIELD_KEY_RE.test(key)
-        ? '[REDACTED]'
-        : redactWith((value as Record<string, unknown>)[key], secrets);
+      Object.defineProperty(out, key, {
+        value: SECRET_FIELD_KEY_RE.test(key)
+          ? '[REDACTED]'
+          : redactWith(
+              (value as Record<string, unknown>)[key],
+              secrets,
+              seen,
+              depth + 1,
+            ),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return out;
+  } finally {
+    seen.delete(value);
   }
-  return value;
 }
 
 export function redact(value: unknown): unknown {
@@ -68,7 +131,7 @@ export function redact(value: unknown): unknown {
     typeof value === 'boolean'
   )
     return value;
-  return redactWith(value, envSecretValues());
+  return redactWith(value, envSecretValues(), new WeakSet<object>(), 0);
 }
 export class Logger {
   private queue: Promise<void> = Promise.resolve();
@@ -101,7 +164,9 @@ export class Logger {
         }),
       ) + '\n';
     (this.options.stderr ?? ((line) => process.stderr.write(line)))(line);
-    this.queue = this.queue.then(async () => {
+    this.queue = this.queue
+      .catch(() => {})
+      .then(async () => {
       const dir = this.options.directory ?? join(stateDir(), 'logs');
       await mkdir(dir, { recursive: true, mode: 0o700 });
       await chmod(dir, 0o700);

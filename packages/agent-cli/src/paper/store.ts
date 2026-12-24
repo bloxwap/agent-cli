@@ -179,11 +179,17 @@ export class PaperStore {
   async orderResult(cloid: string): Promise<unknown | null> {
     const state = await this.load();
     try {
-      return paperOrderResultSchema.parse(
+      const parsed = paperOrderResultSchema.safeParse(
         JSON.parse(await readFile(this.resultPath(state, cloid), 'utf8')),
-      ).result;
+      );
+      if (!parsed.success)
+        throw new AgentCliError('CONFIG_INVALID', 'Invalid paper order result');
+      return parsed.data.result;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      if (error instanceof AgentCliError) throw error;
+      if (error instanceof SyntaxError)
+        throw new AgentCliError('CONFIG_INVALID', 'Invalid paper order result');
       throw error;
     }
   }
@@ -198,9 +204,15 @@ export class PaperStore {
       const requestHash = requestDigest(wire);
       if (cloid) {
         try {
-          const record = paperOrderResultSchema.parse(
+          const parsed = paperOrderResultSchema.safeParse(
             JSON.parse(await readFile(this.resultPath(state, cloid), 'utf8')),
           );
+          if (!parsed.success)
+            throw new AgentCliError(
+              'CONFIG_INVALID',
+              'Invalid paper order result',
+            );
+          const record = parsed.data;
           if (record.requestHash !== requestHash)
             throw new AgentCliError(
               'CONFIG_INVALID',
@@ -208,7 +220,15 @@ export class PaperStore {
             );
           return record.result as T;
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            if (error instanceof AgentCliError) throw error;
+            if (error instanceof SyntaxError)
+              throw new AgentCliError(
+                'CONFIG_INVALID',
+                'Invalid paper order result',
+              );
+            throw error;
+          }
         }
       }
       return this.updateLoaded(state, async (latest) => {

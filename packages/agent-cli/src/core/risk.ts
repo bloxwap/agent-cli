@@ -20,8 +20,7 @@ interface RiskState {
   pendingSellSize?: string;
 }
 const scale = 10n ** 18n;
-const decimal = (value: string) =>
-  value.startsWith('-') ? -parseUsdc(value.slice(1), 18) : parseUsdc(value, 18);
+const decimal = (value: string) => parseUsdc(value, 18);
 const absolute = (value: bigint) => (value < 0n ? -value : value);
 export function evaluateRisk(
   config: Config,
@@ -41,16 +40,24 @@ export function evaluateRisk(
   )
     fail('allowedMarkets', intent.coin, config.allowedMarkets);
   if (
+    !Number.isInteger(state.marketMaxLeverage) ||
+    state.marketMaxLeverage < 1
+  )
+    fail('maxLeverage', intent.leverage, state.marketMaxLeverage);
+  const configuredMaxLeverage = config.limits.maxLeverage;
+  const maxLeverage =
+    configuredMaxLeverage === undefined
+      ? state.marketMaxLeverage
+      : Number.isFinite(configuredMaxLeverage)
+        ? Math.min(configuredMaxLeverage, state.marketMaxLeverage)
+        : Number.NaN;
+  if (
     !Number.isInteger(intent.leverage) ||
     intent.leverage < 1 ||
-    intent.leverage >
-      Math.min(config.limits.maxLeverage ?? Infinity, state.marketMaxLeverage)
+    !Number.isFinite(maxLeverage) ||
+    intent.leverage > maxLeverage
   )
-    fail(
-      'maxLeverage',
-      intent.leverage,
-      Math.min(config.limits.maxLeverage ?? Infinity, state.marketMaxLeverage),
-    );
+    fail('maxLeverage', intent.leverage, maxLeverage);
   const size = decimal(intent.size),
     price = decimal(intent.price),
     triggerPrice = intent.triggerPrice ? decimal(intent.triggerPrice) : 0n;
@@ -61,6 +68,12 @@ export function evaluateRisk(
   )
     fail('positive size/price', intent.size, intent.price);
   let valuation = decimal(intent.valuationPrice ?? intent.price);
+  if (valuation <= 0n)
+    fail(
+      'positive size/price',
+      intent.valuationPrice ?? intent.price,
+      intent.price,
+    );
   if (triggerPrice > valuation) valuation = triggerPrice;
   const notional = (size * valuation) / scale;
   const signed = intent.side === 'buy' ? size : -size;
@@ -82,6 +95,9 @@ export function evaluateRisk(
   const long = absolute(effective + buys),
     short = absolute(effective - sells);
   const projected = long > short ? long : short;
+  const dailyLoss = decimal(state.dailyLoss);
+  if (dailyLoss < 0n)
+    fail('dailyLoss', state.dailyLoss, config.limits.dailyLoss ?? null);
   const comparisons: [string, bigint, number | undefined][] = [
     ['maxOrderSize', size, config.limits.maxOrderSize],
     ['maxNotional', notional, config.limits.maxNotional],
@@ -90,14 +106,20 @@ export function evaluateRisk(
       (projected * valuation) / scale,
       config.limits.maxPositionNotional,
     ],
-    ['dailyLoss', decimal(state.dailyLoss), config.limits.dailyLoss],
+    ['dailyLoss', dailyLoss, config.limits.dailyLoss],
   ];
   for (const [name, actual, maximum] of comparisons)
-    if (maximum !== undefined && actual > decimal(decimalNumber(maximum)))
+    if (
+      maximum !== undefined &&
+      (!Number.isFinite(maximum) || actual > decimal(decimalNumber(maximum)))
+    )
       fail(name, actual.toString(), maximum);
   if (
     config.limits.maxOpenOrders !== undefined &&
-    state.openOrders >= config.limits.maxOpenOrders
+    (!Number.isInteger(state.openOrders) ||
+      state.openOrders < 0 ||
+      !Number.isFinite(config.limits.maxOpenOrders) ||
+      state.openOrders >= config.limits.maxOpenOrders)
   )
     fail('maxOpenOrders', state.openOrders, config.limits.maxOpenOrders);
   return { allowed: true, notional: notional.toString() };

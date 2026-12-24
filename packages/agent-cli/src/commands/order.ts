@@ -268,20 +268,39 @@ function boundedMarketPrice(
   side: 'buy' | 'sell',
   szDecimals: number,
 ) {
+  if (!Number.isFinite(slippage) || slippage < 0 || slippage >= 1)
+    throw new AgentCliError('CONFIG_INVALID', 'Invalid slippage');
+  if (!Number.isInteger(szDecimals) || szDecimals < 0 || szDecimals > 6)
+    throw new AgentCliError('CONFIG_INVALID', 'Invalid market precision');
   const units = parseUsdc(mid, 18);
+  if (units <= 0n)
+    throw new AgentCliError('INVALID_PRICE', 'Market price must be positive');
   const ratio = BigInt(Math.round(slippage * 1e9));
+  const scale = 1_000_000_000n;
   const bound =
-    (units * (side === 'buy' ? 1000000000n + ratio : 1000000000n - ratio)) /
-    1000000000n;
+    side === 'buy'
+      ? (units * (scale + ratio)) / scale
+      : (units * (scale - ratio) + scale - 1n) / scale;
+  if (bound <= 0n)
+    throw new AgentCliError('INVALID_PRICE', 'Market price bound must be positive');
   const boundText = formatUsdc(bound, 18);
+  if (side === 'buy') return roundPrice(boundText, szDecimals);
+  const one = 10n ** 18n;
+  if (bound >= 10_000n * one) {
+    const ceilInt = ((bound + one - 1n) / one) * one;
+    return roundPrice(formatUsdc(ceilInt, 18), szDecimals);
+  }
+  const maxDecimals = 6 - szDecimals;
+  const minTick = 10n ** BigInt(18 - maxDecimals);
+  if (bound <= minTick) return roundPrice(formatUsdc(minTick, 18), szDecimals);
   const rounded = roundPrice(boundText, szDecimals);
-  if (side === 'buy') return rounded;
   const roundedUnits = parseUsdc(rounded, 18);
   if (roundedUnits >= bound) return rounded;
-  const precision = Math.max(
-    0,
-    Math.min(6 - szDecimals, 4 - Math.floor(Math.log10(Number(boundText)))),
-  );
+  const magnitude =
+    bound >= one
+      ? (bound / one).toString().length - 1
+      : bound.toString().length - 19;
+  const precision = Math.max(0, Math.min(maxDecimals, 4 - magnitude));
   const tick = 10n ** BigInt(18 - precision);
-  return formatUsdc(roundedUnits + tick, 18);
+  return roundPrice(formatUsdc(roundedUnits + tick, 18), szDecimals);
 }

@@ -253,8 +253,13 @@ export class Runner {
   private async releaseOwnership() {
     const path = join(this.directory, 'runner.pid');
     try {
-      const current = JSON.parse(await readFile(path, 'utf8'));
-      if (current.token === this.info.token) await unlink(path);
+      const current: unknown = JSON.parse(await readFile(path, 'utf8'));
+      if (
+        current &&
+        typeof current === 'object' &&
+        (current as { token?: unknown }).token === this.info.token
+      )
+        await unlink(path);
     } catch (error) {
       if (
         (error as NodeJS.ErrnoException).code !== 'ENOENT' &&

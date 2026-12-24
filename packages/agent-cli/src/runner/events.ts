@@ -2,7 +2,6 @@ import { parseUsdc } from '../funding/amounts.js';
 import { auditFill } from '../core/audit.js';
 import { stat } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
-import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { currentRequestContext } from '../core/request-context.js';
 import { join } from 'node:path';
@@ -11,7 +10,9 @@ import { stateDir } from '../core/config.js';
 import { paperDir } from '../core/mode.js';
 import { redact } from '../core/logger.js';
 import { withFileLock } from '../core/lock.js';
+import { AgentCliError } from '../errors/index.js';
 import {
+  MAX_JOURNAL_RECORD_BYTES,
   repairTornTail,
   appendJournal,
   appendOnce,
@@ -63,41 +64,82 @@ async function readEventsFrom(
         : 0;
     if (start >= size) return { events: [], nextOffset: size, size };
     const typeSet = types.length ? new Set(types) : null;
-    const input = createReadStream(path, { encoding: 'utf8', start });
-    const lines = createInterface({ input, crlfDelay: Infinity });
+    const input = createReadStream(path, { start });
     const result: RunnerEvent[] = [];
     let bytes = 0;
     let offset = start;
-    try {
-      for await (const line of lines) {
-        const lineBytes = Buffer.byteLength(line) + 1;
-        if (!line) {
-          offset += lineBytes;
-          continue;
-        }
-        const event = eventSchema.parse(JSON.parse(line));
-        if (
-          event.seq <= since ||
-          (typeSet && !typeSet.has(event.type)) ||
-          (scope && event.scope !== scope)
-        ) {
-          offset += lineBytes;
-          continue;
-        }
-        const sizeBytes = lineBytes - 1;
-        if (
-          Number.isFinite(limit) &&
-          result.length &&
-          bytes + sizeBytes > 512_000
-        )
-          break;
-        result.push(event);
-        bytes += sizeBytes;
+    let pending = Buffer.alloc(0);
+    let stopped = false;
+    const processLine = (contentSlice: Buffer, lineBytes: number): boolean => {
+      if (contentSlice.length === 0) {
         offset += lineBytes;
-        if (result.length >= limit) break;
+        return true;
+      }
+      let event: RunnerEvent;
+      try {
+        event = eventSchema.parse(JSON.parse(contentSlice.toString('utf8')));
+      } catch {
+        throw new AgentCliError(
+          'CONFIG_INVALID',
+          'Corrupt event journal record',
+          { path },
+        );
+      }
+      if (
+        event.seq <= since ||
+        (typeSet && !typeSet.has(event.type)) ||
+        (scope && event.scope !== scope)
+      ) {
+        offset += lineBytes;
+        return true;
+      }
+      const sizeBytes = contentSlice.length;
+      if (
+        Number.isFinite(limit) &&
+        result.length &&
+        bytes + sizeBytes > 512_000
+      )
+        return false;
+      result.push(event);
+      bytes += sizeBytes;
+      offset += lineBytes;
+      return result.length < limit;
+    };
+    try {
+      for await (const rawChunk of input) {
+        const chunk = rawChunk as Buffer;
+        const buf = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+        let pos = 0;
+        let nl: number;
+        while ((nl = buf.indexOf(0x0a, pos)) >= 0) {
+          const lineBytes = nl - pos + 1;
+          const end =
+            nl > pos && buf[nl - 1] === 0x0d ? nl - 1 : nl;
+          const contentSlice = buf.subarray(pos, end);
+          pos = nl + 1;
+          if (!processLine(contentSlice, lineBytes)) {
+            stopped = true;
+            break;
+          }
+        }
+        if (stopped) break;
+        pending =
+          pos < buf.length ? Buffer.from(buf.subarray(pos)) : Buffer.alloc(0);
+        if (pending.length > MAX_JOURNAL_RECORD_BYTES)
+          throw new AgentCliError(
+            'CONFIG_INVALID',
+            'Journal record exceeds size limit',
+            { path },
+          );
+      }
+      if (!stopped && pending.length > 0) {
+        const end =
+          pending[pending.length - 1] === 0x0d
+            ? pending.length - 1
+            : pending.length;
+        processLine(pending.subarray(0, end), pending.length);
       }
     } finally {
-      lines.close();
       input.destroy();
     }
     return { events: result, nextOffset: Math.min(offset, size), size };
@@ -155,9 +197,18 @@ export class EventStore {
             knownTail !== undefined
               ? knownTail
               : (await journalTail(this.path)).tail;
-          const previous = tailText
-            ? eventSchema.parse(JSON.parse(tailText)).seq
-            : 0;
+          let previous = 0;
+          if (tailText) {
+            try {
+              previous = eventSchema.parse(JSON.parse(tailText)).seq;
+            } catch {
+              throw new AgentCliError(
+                'CONFIG_INVALID',
+                'Corrupt event journal tail',
+                { path: this.path },
+              );
+            }
+          }
           knownTail = undefined;
           return eventSchema.parse({
             seq: previous + 1,
@@ -177,14 +228,21 @@ export class EventStore {
           idempotent: boolean,
         ) => {
           if (idempotent) {
-            return eventSchema.parse(
-              await appendOnce(
-                this.path,
-                id,
-                () => makeRecord(eventType, value, id),
-                { skipRepair: true },
-              ),
+            const appended = await appendOnce(
+              this.path,
+              id,
+              () => makeRecord(eventType, value, id),
+              { skipRepair: true },
             );
+            try {
+              return eventSchema.parse(appended);
+            } catch {
+              throw new AgentCliError(
+                'CONFIG_INVALID',
+                'Corrupt event journal record',
+                { path: this.path },
+              );
+            }
           }
           const record = await makeRecord(eventType, value, id);
           await appendJournal(this.path, record);
@@ -287,8 +345,6 @@ function normalizeFillAmounts(data: unknown) {
   if (!data || typeof data !== 'object') return data;
   const fill = data as Record<string, unknown>;
   if (typeof fill.fee !== 'string') return fill;
-  const units = fill.fee.startsWith('-')
-    ? -parseUsdc(fill.fee.slice(1), 18) / 10n ** 10n
-    : parseUsdc(fill.fee, 18) / 10n ** 10n;
+  const units = parseUsdc(fill.fee, 18) / 10n ** 10n;
   return { ...fill, feeUnits: units.toString() };
 }

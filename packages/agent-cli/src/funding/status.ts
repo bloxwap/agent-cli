@@ -41,8 +41,18 @@ interface LedgerUpdate {
   delta?: { type?: string; usdc?: string };
 }
 function expectedUnits(deposit: Deposit) {
-  const out = deposit.quote.details.currencyOut;
-  const receivedDecimals = out.currency.decimals;
+  const out = deposit?.quote?.details?.currencyOut;
+  const receivedDecimals = out?.currency?.decimals;
+  if (
+    !out ||
+    typeof out.amount !== 'string' ||
+    !/^\d+$/.test(out.amount) ||
+    typeof receivedDecimals !== 'number' ||
+    !Number.isInteger(receivedDecimals) ||
+    receivedDecimals < 0 ||
+    receivedDecimals > 30
+  )
+    return 0n;
   return receivedDecimals <= 8
     ? BigInt(out.amount) * 10n ** BigInt(8 - receivedDecimals)
     : BigInt(out.amount) / 10n ** BigInt(receivedDecimals - 8);
@@ -52,23 +62,49 @@ export function matchLedgerDeposit(
   updates: LedgerUpdate[],
   used: Set<string>,
 ) {
-  if (!deposit.destinationTxHashes?.length) return null;
+  if (
+    !deposit ||
+    typeof deposit !== 'object' ||
+    !Array.isArray(deposit.destinationTxHashes) ||
+    !deposit.destinationTxHashes.length ||
+    !Array.isArray(updates)
+  )
+    return null;
   const expected = expectedUnits(deposit);
   if (expected <= 0n) return null;
   const destinationHashes = new Set(
-    deposit.destinationTxHashes.map((tx) => tx.toLowerCase()),
+    deposit.destinationTxHashes
+      .filter((tx): tx is string => typeof tx === 'string')
+      .map((tx) => tx.toLowerCase()),
   );
-  const ownLedgerHash = deposit.ledgerHash?.toLowerCase();
+  const ownLedgerHash =
+    typeof deposit.ledgerHash === 'string'
+      ? deposit.ledgerHash.toLowerCase()
+      : undefined;
   for (const update of updates) {
-    if (update.delta?.type !== 'deposit' || update.time < deposit.createdAt)
+    if (
+      !update ||
+      typeof update !== 'object' ||
+      typeof update.time !== 'number' ||
+      !update.delta ||
+      typeof update.delta !== 'object' ||
+      update.delta.type !== 'deposit' ||
+      update.time < deposit.createdAt
+    )
       continue;
-    const hash = update.hash ?? `${update.time}:${update.delta.usdc ?? ''}`;
+    const hash =
+      typeof update.hash === 'string'
+        ? update.hash
+        : `${update.time}:${typeof update.delta.usdc === 'string' ? update.delta.usdc : ''}`;
     const lowerHash = hash.toLowerCase();
     if (used.has(lowerHash) && ownLedgerHash !== lowerHash) continue;
     if (!destinationHashes.has(lowerHash)) continue;
     let credit = 0n;
     try {
-      credit = parseUsdc(update.delta.usdc ?? '0', 8);
+      credit = parseUsdc(
+        typeof update.delta.usdc === 'string' ? update.delta.usdc : '0',
+        8,
+      );
     } catch {
       continue;
     }

@@ -144,7 +144,10 @@ export function validateQuote(
   decimals: number,
   now = Date.now(),
 ) {
-  quote = quoteSchema.parse(quote);
+  const parsedQuote = quoteSchema.safeParse(quote);
+  if (!parsedQuote.success)
+    throw new AgentCliError('CONFIG_INVALID', 'Invalid funding quote payload');
+  quote = parsedQuote.data;
   const input = quote.details.currencyIn,
     output = quote.details.currencyOut;
   const matches =

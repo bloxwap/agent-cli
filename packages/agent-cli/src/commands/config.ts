@@ -17,7 +17,13 @@ register('config', {
         ? (key
             .split('.')
             .reduce<unknown>(
-              (v, k) => (v as Record<string, unknown>)?.[k],
+              (v, k) =>
+                v &&
+                typeof v === 'object' &&
+                !Array.isArray(v) &&
+                Object.hasOwn(v, k)
+                  ? (v as Record<string, unknown>)[k]
+                  : undefined,
               config,
             ) ?? null)
         : config;
@@ -74,7 +80,8 @@ register('config', {
       if (
         !Object.hasOwn(cursor, part) ||
         !cursor[part] ||
-        typeof cursor[part] !== 'object'
+        typeof cursor[part] !== 'object' ||
+        Array.isArray(cursor[part])
       )
         throw new AgentCliError('CONFIG_INVALID', 'Unknown config key');
       cursor = cursor[part] as Record<string, unknown>;
