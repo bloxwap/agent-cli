@@ -49,14 +49,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.4.4'
-          no-cache: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: runner.environment == 'github-hosted' && !(github.ref == 'refs/heads/main' && github.event_name != 'pull_request')
-        with:
-          path: ~/.bun/install/cache
-          key: agent-cli-bun-docs-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            agent-cli-bun-docs-${{ runner.os }}-
+          no-cache: true
       # Scoped HIG anti-drift check from the source commit of @bloxwap/hig@0.2.0.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,7 +66,7 @@ jobs:
           bun run docs:build & p1=$!
           bun run lint & p2=$!
           node .hig/scripts/drift.mjs --root . --config hig-drift.json & p3=$!
-          bun x playwright install --with-deps chromium & p4=$!
+          bun x playwright install --only-shell chromium & p4=$!
           rc=0
           for pid in "$p1" "$p2" "$p3" "$p4"; do wait "$pid" || rc=1; done
           exit "$rc"

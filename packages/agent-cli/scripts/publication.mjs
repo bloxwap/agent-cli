@@ -73,8 +73,8 @@ export async function waitForPublication(
   spec,
   integrity,
   {
-    attempts = 18,
-    delayMs = 10_000,
+    attempts = 40,
+    delayMs = 6_000,
     readDist = () => readRegistryDist(spec, execFileSync, { freshCache: true }),
     sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     log = (message) => console.log(message),

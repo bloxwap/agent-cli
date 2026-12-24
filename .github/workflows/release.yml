@@ -45,42 +45,45 @@ jobs:
       - name: Verify version, skill, release notes and tagged main ancestry
         run: node packages/agent-cli/scripts/verify-release.mjs
       - run: bun install --frozen-lockfile
-      - run: npm run build
-      - name: Run lint, typecheck, tests, package smoke, and binary cross-compile in parallel
-        env:
-          BLOXWAP_SMOKE_BUN: '1'
+      - name: Build and pack the exact npm release tarball
         run: |
           set -euo pipefail
-          npm run lint & p1=$!
-          npm run typecheck & p2=$!
-          npm test & p3=$!
-          npm run test:package & p4=$!
-          npm run build:binaries & p5=$!
-          rc=0
-          for pid in "$p1" "$p2" "$p3" "$p4" "$p5"; do wait "$pid" || rc=1; done
-          exit "$rc"
-      - name: Smoke-test the linux-x64 binary natively
-        run: node packages/agent-cli/scripts/binary-smoke.mjs packages/agent-cli/binaries/agent-cli-linux-x64
-      - name: Ensure generated tracked files match the release commit
-        run: git diff --exit-code HEAD
-      - name: Pack and verify the exact npm release tarball
-        env:
-          BLOXWAP_SMOKE_BUN: '1'
-        run: |
-          set -euo pipefail
+          bun run build
+          rm -rf packages/agent-cli/artifacts
           mkdir -p packages/agent-cli/artifacts
           npm pack --workspace @bloxwap/agent-cli --ignore-scripts --pack-destination packages/agent-cli/artifacts
           cp packages/agent-cli/SKILL.md packages/agent-cli/CHANGELOG.md packages/agent-cli/LICENSE packages/agent-cli/artifacts/
-          for release_tarball in "$PWD"/packages/agent-cli/artifacts/*.tgz; do
-            BLOXWAP_SMOKE_TARBALL="$release_tarball" npm run test:package
-          done
+      - name: Run lint, typecheck, tests, release tarball smoke, and binary cross-compile + Linux smoke in parallel
+        env:
+          BLOXWAP_SMOKE_BUN: '1'
+        run: |
+          set -euo pipefail
+          tarballs=("$PWD"/packages/agent-cli/artifacts/*.tgz)
+          [ "${#tarballs[@]}" -eq 1 ] && [ -f "${tarballs[0]}" ]
+          bun run lint & p1=$!
+          bun run typecheck & p2=$!
+          bun run test & p3=$!
+          BLOXWAP_SMOKE_TARBALL="${tarballs[0]}" bun run test:package & p4=$!
+          (bun run build:binaries && node packages/agent-cli/scripts/binary-smoke.mjs packages/agent-cli/binaries/agent-cli-linux-x64) & p5=$!
+          rc=0
+          for pid in "$p1" "$p2" "$p3" "$p4" "$p5"; do wait "$pid" || rc=1; done
+          exit "$rc"
+      - name: Ensure generated tracked files match the release commit
+        run: git diff --exit-code HEAD
       - name: Recheck tagged main ancestry before publishing
         run: node packages/agent-cli/scripts/verify-release.mjs
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
-          name: native-binaries
-          path: packages/agent-cli/binaries/agent-cli-*
-          compression-level: 0
+          name: native-binaries-darwin
+          path: packages/agent-cli/binaries/agent-cli-darwin-*
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: native-binaries-linux
+          path: packages/agent-cli/binaries/agent-cli-linux-*
+          compression-level: 1
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
@@ -114,7 +117,7 @@ jobs:
           package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: native-binaries
+          name: native-binaries-darwin
           path: downloaded-binaries
       - name: Smoke-test the exact candidate Darwin arm64 and x64 binaries in parallel
         run: |
@@ -186,13 +189,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /packages/agent-cli/scripts/release-checksums.mjs
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: native-binaries
+          pattern: native-binaries-*
+          merge-multiple: true
           path: release
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -207,9 +214,9 @@ jobs:
           files: release/*
 
   verify-published:
-    # Post-release npm propagation and install smoke runs after the GitHub Release is live.
+    # Post-release npm propagation and install smoke runs in parallel with the GitHub Release upload.
     name: Verify published registry package
-    needs: release
+    needs: publish
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -218,6 +225,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /packages/agent-cli/package.json
+            /packages/agent-cli/scripts/publication.mjs
+            /packages/agent-cli/scripts/verify-publication.mjs
+            /packages/agent-cli/scripts/package-smoke.mjs
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -237,4 +250,4 @@ jobs:
         run: |
           set -euo pipefail
           node packages/agent-cli/scripts/verify-publication.mjs release
-          npm run test:package
+          (cd packages/agent-cli && node scripts/package-smoke.mjs)

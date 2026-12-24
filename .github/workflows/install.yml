@@ -9,17 +9,17 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   changes:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
     outputs:
-      code: ${{ github.event_name != 'pull_request' && 'true' || steps.filter.outputs.code }}
+      code: ${{ steps.filter.outputs.code }}
     steps:
       # Run for package/build inputs, including packaged Markdown, workspace installs, and smoke helpers.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
-        if: github.event_name == 'pull_request'
         id: filter
         with:
           predicate-quantifier: some-with-excludes
@@ -32,13 +32,47 @@ jobs:
               - '**/.npmignore'
               - '.github/scripts/**'
               - '.github/workflows/install.yml'
-  install:
+
+  install-linux:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.code == 'true')) }}
+    name: Install smoke (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # setup-node populates separate versioned toolcache directories. Capture each
+      # path before the next setup changes PATH; parallel workers use explicit paths.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.12.0'
+          package-manager-cache: false
+      - run: echo "SMOKE_NODE_22_BIN=$(dirname "$(command -v node)")" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: echo "SMOKE_NODE_24_BIN=$(dirname "$(command -v node)")" >> "$GITHUB_ENV"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.4.4'
+          no-cache: true
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Install the packed artifact on Linux with Node 22.12 and 24
+        run: bash .github/scripts/install-smoke-parallel.sh
+
+  install-macos:
     needs: changes
     # Security: never run fork PR code on the self-hosted runner.
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    name: Install smoke (all variants)
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.code == 'true' && github.event.pull_request.head.repo.full_name == github.repository)) }}
+    name: Install smoke (macOS)
     runs-on: [self-hosted, macOS, ARM64]
-    timeout-minutes: 20
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -64,7 +98,5 @@ jobs:
           no-cache: true
       - run: bun install --frozen-lockfile
       - run: bun run build
-      - name: Install the packed artifact on macOS and Linux with Node 22.12 and 24
+      - name: Install the packed artifact on macOS with Node 22.12 and 24
         run: bash .github/scripts/install-smoke-parallel.sh
-        env:
-          BUN_VERSION: '1.4.4'

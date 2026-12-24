@@ -59,24 +59,48 @@ stage=$(sh "$script_dir/colima-stage.sh")
 . "$script_dir/ensure-colima.sh"
 
 git -C "$workspace" archive --format=tar HEAD > "$stage/source.tar"
-tar -xf "$stage/source.tar" -C "$stage"
-rm "$stage/source.tar"
 
 bun_dir=$(BUN_VERSION=1.4.4 sh "$script_dir/fetch-linux-bun.sh" aarch64)
 mkdir -p "$stage/bun"
 cp "$bun_dir/bun" "$stage/bun/bun"
+chmod +x "$stage/bun/bun"
 
 # Secret values stay out of argv/env files. Docker copies only these named
 # variables into its fresh environment; the image keeps its own default HOME.
+# Extract and install on container-local overlayfs (/tmp/work) instead of Colima
+# virtiofs (/work) to avoid ~140s virtiofs overhead when writing node_modules.
 docker run --rm --init --platform linux/arm64 \
   -e CI=true \
   -e GITHUB_SHA -e GITHUB_RUN_ID \
   -e BLOXWAP_E2E -e BLOXWAP_TEST_ACCOUNT_ONLY \
   -e BLOXWAP_TEST_MASTER_KEY \
-  -v "$stage:/work" -w /work \
+  -v "$stage:/work" -w /tmp \
   node:24-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f \
   sh -eu -c '
 export PATH="/work/bun:$PATH"
+mkdir -p /tmp/work
+tar -xf /work/source.tar -C /tmp/work
+cd /tmp/work
+copy_artifacts() {
+  rc=$?
+  trap - EXIT HUP INT TERM
+  set +e
+  mkdir -p /work/packages/agent-cli/artifacts
+  for f in /tmp/work/packages/agent-cli/artifacts/lifecycle-report.json \
+    /tmp/work/packages/agent-cli/artifacts/events.jsonl \
+    /tmp/work/packages/agent-cli/artifacts/events-follow.jsonl \
+    /tmp/work/packages/agent-cli/artifacts/audit.jsonl \
+    /tmp/work/packages/agent-cli/artifacts/runner*.jsonl; do
+    if [ -f "$f" ] && [ ! -L "$f" ]; then
+      cp "$f" /work/packages/agent-cli/artifacts/ || rc=1
+    fi
+  done
+  exit "$rc"
+}
+trap copy_artifacts EXIT
+trap '\''exit 129'\'' HUP
+trap '\''exit 130'\'' INT
+trap '\''exit 143'\'' TERM
 bun install --frozen-lockfile
 bun run build
 bun run test:e2e
