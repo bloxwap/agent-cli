@@ -11,6 +11,7 @@ import {
   loadConfig,
 } from '../src/core/config.js';
 import { mockTrading, quoteFixture } from './fixtures.js';
+import { waitForLockContender } from './test-helpers.js';
 import { placeOrder, orderSchema } from '../src/commands/order.js';
 import {
   exchangeAction,
@@ -497,14 +498,19 @@ test('paper reset and engine writes cannot interleave with a risk transaction', 
     await hold;
     expect((await store.load()).balance).toBe('100');
   });
-  await started;
-  const resetting = store.reset(200).then(() => {
-    reset = true;
-  });
-  await new Promise((r) => setTimeout(r, 20));
-  expect(reset).toBe(false);
-  release();
-  await Promise.all([trading, resetting]);
+  let resetting: Promise<void> | undefined;
+  try {
+    await started;
+    const resetWaiting = waitForLockContender(store.statePath + '.lock');
+    resetting = store.reset(200).then(() => {
+      reset = true;
+    });
+    await resetWaiting;
+    expect(reset).toBe(false);
+  } finally {
+    release();
+    await Promise.all([trading, resetting ?? Promise.resolve()]);
+  }
   expect((await store.load()).balance).toBe('200');
 });
 

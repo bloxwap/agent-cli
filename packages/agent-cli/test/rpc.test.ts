@@ -1,12 +1,11 @@
 import { expect, test } from 'vitest';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { rm, stat } from 'node:fs/promises';
 import { Runner } from '../src/runner/lifecycle.js';
 import { rpcAuth, rpcServer, rpcCall, socketPath } from '../src/runner/rpc.js';
 import { migrate } from '../src/core/config.js';
+import { makeSocketTempDir } from './test-helpers.js';
 test('private RPC framing, multi-client serialization and normalized errors', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'bloxwap-rpc-'));
+  const dir = await makeSocketTempDir();
   const runner = new Runner(migrate({}), dir);
   const auth = rpcAuth(runner);
   try {
@@ -37,7 +36,7 @@ test('private RPC framing, multi-client serialization and normalized errors', as
   }
 });
 test('RPC refuses a client targeting another network', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'bloxwap-rpc-network-'));
+  const dir = await makeSocketTempDir();
   const runner = new Runner(migrate({ network: 'testnet' }), dir);
   try {
     await rpcServer(runner, { pretty: false }, async () => ({ ok: true }));

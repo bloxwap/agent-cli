@@ -9,17 +9,40 @@ import { chromium } from 'playwright';
 
 const docs = fileURLToPath(new URL('..', import.meta.url));
 const { basePath } = JSON.parse(await readFile(join(docs, 'out/_docs-config.json'), 'utf8'));
-const port = Number(process.env.PORT ?? 3913);
-const origin = `http://127.0.0.1:${port}`;
-const url = (path) => `${origin}${basePath}${path}`;
+const requestedPort = process.env.PORT ?? '0';
 const shots = process.env.SCREENSHOTS;
 const prefix = process.env.SCREENSHOT_PREFIX ?? 'after';
 
-const server = spawn(process.execPath, [join(docs, 'scripts/preview.mjs')], { env: { ...process.env, PORT: String(port) }, stdio: ['ignore', 'pipe', 'inherit'] });
-await new Promise((resolve, reject) => {
-  server.stdout.on('data', (chunk) => { if (String(chunk).includes('Static docs preview')) resolve(); });
-  server.on('exit', (code) => reject(new Error(`Preview exited with ${code}`)));
+const server = spawn(process.execPath, [join(docs, 'scripts/preview.mjs')], { env: { ...process.env, PORT: String(requestedPort) }, stdio: ['ignore', 'pipe', 'inherit'] });
+const port = await new Promise((resolve, reject) => {
+  let stdout = '';
+  const onData = (chunk) => {
+    stdout += String(chunk);
+    const match = stdout.match(/Static docs preview → http:\/\/localhost:(\d+)/);
+    if (match) {
+      cleanup();
+      resolve(Number(match[1]));
+    }
+  };
+  const onExit = (code) => {
+    cleanup();
+    reject(new Error(`Preview exited with ${code}`));
+  };
+  const onError = (error) => {
+    cleanup();
+    reject(error);
+  };
+  const cleanup = () => {
+    server.stdout.off('data', onData);
+    server.off('exit', onExit);
+    server.off('error', onError);
+  };
+  server.stdout.on('data', onData);
+  server.once('exit', onExit);
+  server.once('error', onError);
 });
+const origin = `http://127.0.0.1:${port}`;
+const url = (path) => `${origin}${basePath}${path}`;
 
 const browser = await chromium.launch();
 const results = [];
@@ -49,6 +72,31 @@ async function denyClipboard(page) {
     configurable: true,
     value: { writeText: () => Promise.reject(new Error('Clipboard unavailable')) },
   }));
+}
+async function openSearch(page) {
+  const dialog = page.getByRole('dialog');
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    await page.keyboard.press('Control+k');
+    try {
+      await dialog.waitFor({ state: 'visible', timeout: 500 });
+      return dialog;
+    } catch {
+      if (await dialog.isVisible()) return dialog;
+    }
+  }
+  await dialog.waitFor({ state: 'visible' });
+  return dialog;
+}
+async function expectSelectedTab(page, tab, panelPattern, checkFocus = true) {
+  await tab.and(page.locator('[aria-selected="true"]')).waitFor({ state: 'visible', timeout: 5000 });
+  if (checkFocus) {
+    const handle = await tab.elementHandle();
+    await page.waitForFunction((el) => el === document.activeElement, handle, { timeout: 5000 });
+  }
+  if (panelPattern) {
+    await page.getByRole('tabpanel').filter({ visible: true, hasText: panelPattern }).waitFor({ state: 'visible', timeout: 5000 });
+  }
 }
 
 try {
@@ -125,25 +173,18 @@ try {
     const npm = tabs.getByRole('tab', { name: 'npm', exact: true });
     const pnpm = tabs.getByRole('tab', { name: 'pnpm', exact: true });
     const yarn = tabs.getByRole('tab', { name: 'yarn', exact: true });
-    assert.equal(await bun.getAttribute('aria-selected'), 'true');
+    await expectSelectedTab(page, bun, /bun add -g @bloxwap\/agent-cli/, false);
     await bun.focus();
     await page.keyboard.press('ArrowRight');
-    assert.equal(await npm.getAttribute('aria-selected'), 'true');
-    assert.ok(await npm.evaluate((el) => el === document.activeElement));
-    assert.match(await page.getByRole('tabpanel').filter({ visible: true }).innerText(), /npm install -g @bloxwap\/agent-cli/);
+    await expectSelectedTab(page, npm, /npm install -g @bloxwap\/agent-cli/);
     await page.keyboard.press('ArrowRight');
-    assert.equal(await pnpm.getAttribute('aria-selected'), 'true');
-    assert.match(await page.getByRole('tabpanel').filter({ visible: true }).innerText(), /pnpm add -g @bloxwap\/agent-cli/);
+    await expectSelectedTab(page, pnpm, /pnpm add -g @bloxwap\/agent-cli/);
     await page.keyboard.press('End');
-    assert.equal(await yarn.getAttribute('aria-selected'), 'true');
-    assert.ok(await yarn.evaluate((el) => el === document.activeElement));
-    assert.match(await page.getByRole('tabpanel').filter({ visible: true }).innerText(), /yarn global add @bloxwap\/agent-cli/);
+    await expectSelectedTab(page, yarn, /yarn global add @bloxwap\/agent-cli/);
     await page.keyboard.press('ArrowLeft');
-    assert.equal(await pnpm.getAttribute('aria-selected'), 'true');
+    await expectSelectedTab(page, pnpm, /pnpm add -g @bloxwap\/agent-cli/);
     await page.keyboard.press('Home');
-    assert.equal(await bun.getAttribute('aria-selected'), 'true');
-    assert.ok(await bun.evaluate((el) => el === document.activeElement));
-    assert.match(await page.getByRole('tabpanel').filter({ visible: true }).innerText(), /bun add -g @bloxwap\/agent-cli/);
+    await expectSelectedTab(page, bun, /bun add -g @bloxwap\/agent-cli/);
   });
 
   await check('install command copies to the clipboard and announces the result', async () => {
@@ -197,10 +238,8 @@ try {
 
   await check('search: Ctrl+K opens, finds pages, shows a no-results state and closes with Escape', async () => {
     await page.goto(url('/docs/'));
-    await page.keyboard.press('Control+k');
-    const dialog = page.getByRole('dialog');
-    await dialog.waitFor();
-    await page.keyboard.type('runner');
+    const dialog = await openSearch(page);
+    await dialog.locator('input').fill('runner');
     await dialog.getByRole('option').first().waitFor();
     await capture(page, 'search-desktop');
     await dialog.locator('input').fill('zzqxv nothing matches');
@@ -214,9 +253,7 @@ try {
     await page.setViewportSize({ width: 1000, height: 320 });
     try {
       await page.goto(url('/docs/'));
-      await page.keyboard.press('Control+k');
-      const dialog = page.getByRole('dialog');
-      await dialog.waitFor();
+      const dialog = await openSearch(page);
       await dialog.locator('input').fill('runner');
       await dialog.getByRole('option').first().waitFor();
       const box = await dialog.boundingBox();
@@ -373,9 +410,9 @@ try {
     const unselected = await contrast.getByRole('tab', { name: 'npm', exact: true }).evaluate((el) => getComputedStyle(el).backgroundColor);
     assert.notEqual(selected, unselected);
     await contrast.goto(url('/docs/'));
-    await contrast.keyboard.press('Control+k');
-    const option = contrast.getByRole('option').first();
-    await contrast.getByRole('dialog').locator('input').fill('runner');
+    const dialog = await openSearch(contrast);
+    const option = dialog.getByRole('option').first();
+    await dialog.locator('input').fill('runner');
     await option.waitFor();
     assert.equal(await option.getAttribute('aria-selected'), 'true');
     assert.notEqual(await option.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');

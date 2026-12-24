@@ -31,6 +31,7 @@ import { placeOrder, orderSchema } from '../src/commands/order.js';
 import { modifyOrders, modifySchema } from '../src/commands/modify.js';
 import { cancelOrders, cancelSchema } from '../src/commands/cancel.js';
 import { accountFixture, mockTrading, quoteFixture } from './fixtures.js';
+import { makeSocketTempDir } from './test-helpers.js';
 import { AgentCliError } from '../src/errors/index.js';
 import { mapHyperliquidError } from '../src/errors/mappers.js';
 import { fund, fundSchema } from '../src/commands/fund.js';
@@ -221,7 +222,7 @@ test('concurrent orders cannot both pass the same position limit', async () => {
 });
 
 test('a live runner rejects an order after config mode flips to paper', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'bloxwap-mode-'));
+  const dir = await makeSocketTempDir();
   const path = join(dir, 'config.json');
   const config = liveConfig();
   await saveConfig(config, path);
@@ -463,60 +464,64 @@ test('expired deposits and reduce-only actions do not block trading forever', as
   const services = mockTrading();
   const config = liveConfig();
   const path = join(stateDir(), 'deposits.json');
-  await writeDeposits(
-    [
-      deposit({
-        expiresAt: Date.now() - DEPOSIT_EXPIRY_GRACE_MS - 1_000,
-      }),
-    ],
-    path,
-  );
-  await expect(
-    placeOrder(config, orderInput(), services),
-  ).resolves.toMatchObject({
-    cloid: expect.stringMatching(/^0x[0-9a-f]{32}$/),
-  });
-  await writeDeposits(
-    [deposit({ id: 'open', expiresAt: Date.now() + 3_600_000 })],
-    path,
-  );
-  await expect(
-    placeOrder(config, orderInput(), services),
-  ).rejects.toMatchObject({
-    code: 'DEPOSIT_PENDING',
-  });
-  services.orders = async () => [
-    {
-      coin: 'BTC',
-      oid: 4,
-      sz: '0.001',
-      limitPx: '20000',
-      side: 'A',
-      reduceOnly: true,
-    },
-  ];
-  await expect(
-    cancelOrders(config, cancelSchema.parse({ oid: 4 }), services),
-  ).resolves.toMatchObject({ cancelled: ['4'] });
-  await expect(
-    placeOrder(
-      config,
-      orderSchema.parse({ ...orderInput(), side: 'sell', reduceOnly: true }),
-      services,
-    ),
-  ).resolves.toMatchObject({ cloid: expect.any(String) });
-  expect(await abandonDeposit('open', path)).toMatchObject({
-    state: 'abandoned',
-  });
-  services.orders = async () => [];
-  await expect(
-    placeOrder(config, orderInput(), services),
-  ).resolves.toBeTruthy();
-  const sample = deposit({ baseline: '2' });
-  expect(advanceDeposit(sample, 'success', { ledgerCredit: '1' })).toBe(
-    'settled',
-  );
-  expect(advanceDeposit(sample, 'success')).toBe('pending');
+  try {
+    await writeDeposits(
+      [
+        deposit({
+          expiresAt: Date.now() - DEPOSIT_EXPIRY_GRACE_MS - 1_000,
+        }),
+      ],
+      path,
+    );
+    await expect(
+      placeOrder(config, orderInput(), services),
+    ).resolves.toMatchObject({
+      cloid: expect.stringMatching(/^0x[0-9a-f]{32}$/),
+    });
+    await writeDeposits(
+      [deposit({ id: 'open', expiresAt: Date.now() + 3_600_000 })],
+      path,
+    );
+    await expect(
+      placeOrder(config, orderInput(), services),
+    ).rejects.toMatchObject({
+      code: 'DEPOSIT_PENDING',
+    });
+    services.orders = async () => [
+      {
+        coin: 'BTC',
+        oid: 4,
+        sz: '0.001',
+        limitPx: '20000',
+        side: 'A',
+        reduceOnly: true,
+      },
+    ];
+    await expect(
+      cancelOrders(config, cancelSchema.parse({ oid: 4 }), services),
+    ).resolves.toMatchObject({ cancelled: ['4'] });
+    await expect(
+      placeOrder(
+        config,
+        orderSchema.parse({ ...orderInput(), side: 'sell', reduceOnly: true }),
+        services,
+      ),
+    ).resolves.toMatchObject({ cloid: expect.any(String) });
+    expect(await abandonDeposit('open', path)).toMatchObject({
+      state: 'abandoned',
+    });
+    services.orders = async () => [];
+    await expect(
+      placeOrder(config, orderInput(), services),
+    ).resolves.toBeTruthy();
+    const sample = deposit({ baseline: '2' });
+    expect(advanceDeposit(sample, 'success', { ledgerCredit: '1' })).toBe(
+      'settled',
+    );
+    expect(advanceDeposit(sample, 'success')).toBe('pending');
+  } finally {
+    await rm(path, { force: true });
+  }
 });
 
 test('an in-flight deposit poll does not drop a deposit added beside it', async () => {

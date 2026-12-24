@@ -669,6 +669,8 @@ describe('core/router coverage', () => {
 
 describe('core/trading coverage', () => {
   test('covers tradingServices, activeRunner guards, assertApprovedNetwork, withTradeLock scope mismatch, checkRisk edge cases, exchangeAction, and dailyLoss helpers', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.UTC(2026, 5, 15, 12, 0, 0));
     const key = generatePrivateKey();
     const account = privateKeyToAccount(key);
     const masterAddress = '0x' + '4'.repeat(40);
@@ -1021,6 +1023,7 @@ describe('core/trading coverage', () => {
         message: 'Daily loss check unavailable',
       });
     } finally {
+      vi.useRealTimers();
       setActiveRunner(undefined);
       vi.stubGlobal('fetch', prevFetch);
       delete process.env[envVar];

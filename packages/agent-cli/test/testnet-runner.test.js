@@ -1,6 +1,5 @@
 import { createServer } from 'node:net';
 import {
-  mkdtemp,
   readFile,
   rm,
   symlink,
@@ -8,14 +7,14 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { expect, test, vi } from 'vitest';
 import { stopTestnetRunner } from '../scripts/testnet-runner.mjs';
+import { makeSocketTempDir } from './test-helpers.js';
 
 const fakePid = process.pid + 100_000;
 const runner = () => ({ pid: fakePid, network: 'testnet', startedAt: 1 });
 async function fixture(action) {
-  const directory = await mkdtemp(join(tmpdir(), 'bloxwap-runner-stop-'));
+  const directory = await makeSocketTempDir();
   const clients = new Set();
   let server;
   const pidPath = join(directory, 'runner.pid');
@@ -172,11 +171,12 @@ test('an unresponsive runner is bounded and does not remove state or force-kill'
     await writeFile(pidPath, JSON.stringify(runner()));
     const request = vi.fn();
     await listen(request);
-    const start = performance.now();
+    const isAlive = vi.fn(() => true);
     await expect(
-      stopTestnetRunner({ directory, timeoutMs: 100, isAlive: () => true }),
+      stopTestnetRunner({ directory, timeoutMs: 100, isAlive }),
     ).rejects.toThrow('time limit');
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(isAlive.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(isAlive.mock.calls.length).toBeLessThanOrEqual(10);
     expect(request).toHaveBeenCalledOnce();
     expect(JSON.parse(await readFile(pidPath, 'utf8'))).toEqual(runner());
   });

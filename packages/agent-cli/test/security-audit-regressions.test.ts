@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
-import { mkdir, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, rm, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import {
@@ -41,18 +40,22 @@ import {
   jsonResponse,
   setTempEnv,
 } from './trade-coverage-helpers.js';
+import {
+  getRealFetch,
+  makeSocketTempDir,
+  restoreUnmockedFetch,
+} from './test-helpers.js';
 
-const originalFetch = globalThis.fetch;
 const tempDirs: string[] = [];
 
-async function makeTemp(prefix: string) {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
+async function makeTemp(_prefix?: string) {
+  const dir = await makeSocketTempDir();
   tempDirs.push(dir);
   return dir;
 }
 
 afterEach(async () => {
-  vi.stubGlobal('fetch', originalFetch);
+  restoreUnmockedFetch();
   vi.restoreAllMocks();
   setActiveRunner(undefined);
   while (tempDirs.length) {
@@ -669,7 +672,9 @@ describe('Security Fix 4 & 5: Relay EIP-712 payload validation, signer recovery,
     await new Promise<void>((res) => targetServer.listen(0, '127.0.0.1', res));
     const targetAddr = targetServer.address() as { port: number };
 
+    let redirectHits = 0;
     const redirectServer = createHttpServer((_req, res) => {
+      redirectHits++;
       res.writeHead(307, {
         Location: `http://127.0.0.1:${targetAddr.port}/internal`,
       });
@@ -682,10 +687,13 @@ describe('Security Fix 4 & 5: Relay EIP-712 payload validation, signer recovery,
 
     try {
       await expect(
-        jsonRequest(`http://127.0.0.1:${redirectAddr.port}/execute`, {
-          hello: 'world',
-        }),
+        jsonRequest(
+          `http://127.0.0.1:${redirectAddr.port}/execute`,
+          { hello: 'world' },
+          getRealFetch(),
+        ),
       ).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+      expect(redirectHits).toBe(1);
       expect(targetHits).toBe(0);
 
       // Defense-in-depth: even a custom fetcher ignoring redirect:'error' is rejected

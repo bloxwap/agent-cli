@@ -51,6 +51,7 @@ import {
   routeToRunner,
 } from '../src/runner/rpc.js';
 import { readAudit, verifyAudit } from '../src/core/audit.js';
+import { restoreUnmockedFetch } from './test-helpers.js';
 let path: string;
 let master: ReturnType<typeof privateKeyToAccount>;
 let agent: ReturnType<typeof privateKeyToAccount>;
@@ -228,7 +229,7 @@ afterEach(async () => {
   setRouting(undefined);
   delete process.env.BLOXWAP_TEST_EOA;
   delete process.env.BLOXWAP_TEST_NEXT_EOA;
-  vi.unstubAllGlobals();
+  restoreUnmockedFetch();
   await rm(environment.home, { recursive: true, force: true });
 });
 async function command(name: string, input: Record<string, unknown> = {}) {
@@ -402,4 +403,4 @@ test('mocked full account lifecycle through real CLI router, SDK and runner RPC'
   expect(await command('events', { since: replay[0].seq })).toEqual(
     replay.slice(1),
   );
-}, 20000);
+});

@@ -1,12 +1,13 @@
 import { afterEach, expect, test, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mockOrdersEnv } from '../scripts/e2e-hl-orders.mjs';
+import { restoreUnmockedFetch } from './test-helpers.js';
 
 afterEach(() => {
-  vi.unstubAllGlobals();
-  delete process.env[mockOrdersEnv];
+  restoreUnmockedFetch();
 });
 
 const signedOrder = {
@@ -31,7 +32,12 @@ const signedOrder = {
 test('test preload blocks mainnet, mocks Relay and Hyperliquid orders, and passes through live test services', async () => {
   const home = await mkdtemp(join(tmpdir(), 'bloxwap-e2e-hook-'));
   const previousHome = process.env.HOME;
+  const previousMock = process.env[mockOrdersEnv];
+  const require = createRequire(import.meta.url);
+  const wsPath = require.resolve('ws');
+  const originalWsExports = require(wsPath);
   process.env.HOME = home;
+  delete process.env[mockOrdersEnv];
   try {
     const upstream = vi.fn(async () => Response.json({ liveServiceFixture: true }));
     vi.stubGlobal('fetch', upstream);
@@ -90,7 +96,13 @@ test('test preload blocks mainnet, mocks Relay and Hyperliquid orders, and passe
       'https://api.hyperliquid-testnet.xyz/exchange',
     ]);
   } finally {
-    process.env.HOME = previousHome;
+    if (require.cache[wsPath]) {
+      require.cache[wsPath].exports = originalWsExports;
+    }
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousMock === undefined) delete process.env[mockOrdersEnv];
+    else process.env[mockOrdersEnv] = previousMock;
     await rm(home, { recursive: true, force: true });
   }
 });

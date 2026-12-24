@@ -27,9 +27,11 @@ test('nested secrets are redacted and rotated lines retain correlation', async (
     expect(
       lines.every((line) => JSON.parse(line).requestId === 'request'),
     ).toBe(true);
-    const files = await readdir(dir);
+    const files = (await readdir(dir)).sort();
     expect(files.length).toBe(2);
-    expect(await readFile(join(dir, files[0]), 'utf8')).toContain('request');
+    for (const file of files) {
+      expect(await readFile(join(dir, file), 'utf8')).toContain('request');
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

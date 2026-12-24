@@ -8,6 +8,7 @@ import {
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
+import { waitForLockContender } from './test-helpers.js';
 let counter = 0;
 const store = () =>
   new PaperStore(
@@ -91,17 +92,30 @@ test('missing state starts at 10000 and reset restores a clean account', async (
 test('updates serialize through the lock and compose', async () => {
   const paper = store();
   await paper.reset(1000);
+  let enteredFirst!: () => void;
+  let releaseFirst!: () => void;
+  const firstInside = new Promise<void>((resolve) => (enteredFirst = resolve));
+  const holdFirst = new Promise<void>((resolve) => (releaseFirst = resolve));
   const first = paper.update(async (state) => {
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    enteredFirst();
+    await holdFirst;
     state.balance = String(Number(state.balance) - 100);
     state.realizedPnl = String(Number(state.realizedPnl) - 100);
     return 'first';
   });
-  const second = paper.update((state) => {
-    state.balance = String(Number(state.balance) - 200);
-    state.realizedPnl = String(Number(state.realizedPnl) - 200);
-    return 'second';
-  });
+  let second!: Promise<string>;
+  try {
+    await firstInside;
+    const secondWaiting = waitForLockContender(paper.statePath + '.lock');
+    second = paper.update((state) => {
+      state.balance = String(Number(state.balance) - 200);
+      state.realizedPnl = String(Number(state.realizedPnl) - 200);
+      return 'second';
+    });
+    await secondWaiting;
+  } finally {
+    releaseFirst();
+  }
   expect(await first).toBe('first');
   expect(await second).toBe('second');
   expect((await paper.load()).balance).toBe('700');

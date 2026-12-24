@@ -107,6 +107,7 @@ const fill = (extra = {}) => ({
   ...extra,
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.stubGlobal('fetch', async () => {
     throw new Error('Unmocked network');
@@ -520,20 +521,26 @@ test('paper fractional fees remain readable as exact account units', () => {
 });
 
 test('paper risk path persists its UTC-day rollover', async () => {
-  const store = new PaperStore(path());
-  await store.reset(10000);
-  await store.update((state) => {
-    state.dayStartAt = Date.now() - 3 * 86400000;
-    state.balance = '9900';
-    state.realizedPnl = '-100';
-  });
-  expect(
-    await paperTradingServices(migrate({ mode: 'paper' }), store, data)
-      .dailyLoss!(),
-  ).toBe('0');
-  expect((await store.load()).dayStartAt).toBe(
-    Math.floor(Date.now() / 86400000) * 86400000,
-  );
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(Date.UTC(2026, 5, 15, 12, 0, 0));
+  try {
+    const store = new PaperStore(path());
+    await store.reset(10000);
+    await store.update((state) => {
+      state.dayStartAt = Date.now() - 3 * 86400000;
+      state.balance = '9900';
+      state.realizedPnl = '-100';
+    });
+    expect(
+      await paperTradingServices(migrate({ mode: 'paper' }), store, data)
+        .dailyLoss!(),
+    ).toBe('0');
+    expect((await store.load()).dayStartAt).toBe(
+      Math.floor(Date.now() / 86400000) * 86400000,
+    );
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test('direct paper exchange fills have durable events', async () => {

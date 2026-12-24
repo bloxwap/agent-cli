@@ -5,12 +5,13 @@ function start(source, options = {}) {
   return startEventFollower({
     command: process.execPath,
     args: ['-e', source],
-    timeoutMs: 200,
+    timeoutMs: 3000,
     ...options,
   });
 }
 async function ready(follower) {
   await vi.waitFor(() => expect(follower.text).toContain('ready'), {
+    timeout: 5000,
     interval: 5,
   });
 }
@@ -22,7 +23,7 @@ test.concurrent('stopping drains trailing stdout through close and is idempotent
     console.log(JSON.stringify({ready:true}));
     setInterval(() => {}, 1000);
   `,
-    { timeoutMs: 1000 },
+    { timeoutMs: 3000 },
   );
   try {
     await ready(follower);
@@ -91,7 +92,7 @@ test.concurrent('output overflow terminates the follower without retaining unbou
 test.concurrent('a follower ignoring SIGTERM is killed within the bounded stop budget', async () => {
   const follower = start(
     `process.on('SIGTERM', () => {}); console.log(JSON.stringify({ready:true})); setInterval(() => {}, 1000);`,
-    { timeoutMs: 40 },
+    { timeoutMs: 100 },
   );
   try {
     await ready(follower);

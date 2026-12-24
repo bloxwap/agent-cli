@@ -53,7 +53,7 @@ import {
   runningInfo,
   setActiveRunner,
 } from '../src/runner/lifecycle.js';
-import { migrate, stateDir } from '../src/core/config.js';
+import { atomicWrite, migrate, stateDir } from '../src/core/config.js';
 
 const tempDirs: string[] = [];
 
@@ -99,14 +99,24 @@ describe('runner/lifecycle detachRunner and mocked failure paths', () => {
     const pidPath = join(dir, 'runner.pid');
     const runner = new Runner(migrate({}), dir);
 
-    hooks.spawn.mockImplementationOnce(() => {
-      // Simulate child process becoming ready after one poll cycle
-      setTimeout(() => {
+    const origSetTimeout = globalThis.setTimeout;
+    let pollSleeps = 0;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      fn: (...args: unknown[]) => void,
+      ms?: number,
+      ...args: unknown[]
+    ) => {
+      if (ms === 50 && pollSleeps === 0) {
+        pollSleeps++;
         runner.info.ready = true;
         setActiveRunner(runner);
-        void writeFile(pidPath, JSON.stringify(runner.info));
-      }, 20);
-    });
+        void atomicWrite(pidPath, JSON.stringify(runner.info)).finally(() =>
+          fn(...args),
+        );
+        return 0 as unknown as NodeJS.Timeout;
+      }
+      return origSetTimeout(fn, ms, ...args);
+    }) as typeof setTimeout);
 
     const info = await detachRunner(['--network', 'testnet'], pidPath);
     expect(info.ready).toBe(true);

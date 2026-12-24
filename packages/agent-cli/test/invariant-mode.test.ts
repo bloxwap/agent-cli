@@ -18,18 +18,27 @@ vi.mock('../src/runner/lifecycle.js', async (original) => {
 vi.mock('../src/paper/engine.js', () => ({
   startPaperEngine: vi.fn(async () => ({})),
 }));
+import { rm } from 'node:fs/promises';
 import '../src/commands/run.js';
 import '../src/commands/read.js';
 import { dispatch } from '../src/core/router.js';
-import { saveConfig, migrate, loadConfig } from '../src/core/config.js';
+import {
+  saveConfig,
+  migrate,
+  loadConfig,
+  stateDir,
+} from '../src/core/config.js';
 import { activeRunner, setActiveRunner } from '../src/runner/lifecycle.js';
 import { rpcAuth, rpcCall, socketPath } from '../src/runner/rpc.js';
 import { paperDir } from '../src/core/mode.js';
 import { PaperStore } from '../src/paper/store.js';
+import { restoreUnmockedFetch } from './test-helpers.js';
 afterEach(async () => {
   await activeRunner?.shutdown();
   setActiveRunner(undefined);
+  restoreUnmockedFetch();
   vi.clearAllMocks();
+  await rm(stateDir(), { recursive: true, force: true });
 });
 test('run JSON paper intent pins both the runner and raw RPC to paper', async () => {
   await saveConfig(migrate({}));

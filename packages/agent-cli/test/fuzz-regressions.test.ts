@@ -4,12 +4,10 @@ import {
   appendFile,
   chmod,
   mkdir,
-  mkdtemp,
   rm,
   stat,
   writeFile,
 } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import '../src/commands/config.js';
@@ -87,9 +85,10 @@ import {
 import { PaperStore } from '../src/paper/store.js';
 import { PaperEngine } from '../src/paper/engine.js';
 import { mockTrading, quoteFixture } from './fixtures.js';
+import { makeSocketTempDir } from './test-helpers.js';
 
 async function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
-  const dir = await mkdtemp(join(tmpdir(), 'bw-fuzz-'));
+  const dir = await makeSocketTempDir();
   try {
     return await fn(dir);
   } finally {
