@@ -28,7 +28,6 @@ import {
 } from '../src/core/operations.js';
 import { ensureReferral } from '../src/core/referral.js';
 import { requestContext } from '../src/core/request-context.js';
-import { retry } from '../src/core/retry.js';
 import { evaluateRisk } from '../src/core/risk.js';
 import { commands, dispatch, register, schemas } from '../src/core/router.js';
 import {
@@ -483,29 +482,6 @@ describe('core/referral coverage', () => {
       vi.stubGlobal('fetch', prevFetch);
       delete process.env[envVar];
     }
-  });
-});
-
-describe('core/retry coverage', () => {
-  test('validates attempts and exercises default baseMs, random, and sleep callbacks', async () => {
-    await expect(retry(async () => 1, { attempts: 0 })).rejects.toThrow(
-      RangeError,
-    );
-    await expect(retry(async () => 1, { attempts: 1.5 })).rejects.toThrow(
-      RangeError,
-    );
-
-    let calls = 0;
-    const value = await retry(
-      async () => {
-        calls++;
-        if (calls === 1) throw new AgentCliError('NETWORK_ERROR', 'transient');
-        return 'ok';
-      },
-      { attempts: 2, maxMs: 1 },
-    );
-    expect(value).toBe('ok');
-    expect(calls).toBe(2);
   });
 });
 

@@ -9,7 +9,7 @@ import {
   routedCommandNames,
 } from '../commands/manifest.js';
 
-export interface CliOptions {
+interface CliOptions {
   argv?: string[];
   stdin?: AsyncIterable<unknown> & { isTTY?: boolean };
   write?: (chunk: string) => void;

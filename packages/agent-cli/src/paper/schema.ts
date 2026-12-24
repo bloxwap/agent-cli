@@ -10,7 +10,7 @@ const leverage = z.object({
   value: id.max(1000),
 });
 const cloid = z.string().regex(/^0x[0-9a-f]{32}$/i);
-export const paperTradeSchema = z.object({
+const paperTradeSchema = z.object({
   tid: id,
   time,
   coin: z.string().min(1),
@@ -25,7 +25,7 @@ export const paperTradeSchema = z.object({
   liquidation: z.boolean().optional(),
   realizedPnl: decimal.optional(),
 });
-export const paperOrderSchema = z
+const paperOrderSchema = z
   .object({
     oid: id,
     coin: z.string().min(1),

@@ -108,16 +108,6 @@ describe('fund command coverage', () => {
     const config = migrate({ network: 'mainnet', masterAddress });
     const urls: string[] = [];
 
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (url: unknown) => {
-        const href = String(url);
-        urls.push(href);
-        if (href.includes('api.relay.link')) return jsonResponse(quoteFixture);
-        throw new Error(`Unexpected URL: ${href}`);
-      }),
-    );
-
     const route = JSON.stringify([
       'mainnet',
       masterAddress.toLowerCase(),
@@ -136,63 +126,68 @@ describe('fund command coverage', () => {
       ],
     };
 
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: unknown) => {
+        const href = String(url);
+        urls.push(href);
+        if (href.includes('api.relay.link')) {
+          const deposits: Deposit[] = [
+            {
+              id: 'other-route',
+              network: 'mainnet',
+              recipient: masterAddress,
+              route: 'other-route',
+              quote: quoteFixture,
+              expiresAt: Date.now() + 60_000,
+              state: 'awaiting_funds',
+              createdAt: Date.now(),
+              completedSteps: [],
+            },
+            {
+              id: 'expired-same-route',
+              network: 'mainnet',
+              recipient: masterAddress,
+              route,
+              quote: quoteFixture,
+              expiresAt: Date.now() - 10_000,
+              state: 'awaiting_funds',
+              createdAt: Date.now() - 20_000,
+              completedSteps: [],
+            },
+            {
+              id: 'settled-same-route',
+              network: 'mainnet',
+              recipient: masterAddress,
+              route,
+              quote: quoteFixture,
+              expiresAt: Date.now() + 60_000,
+              state: 'settled',
+              createdAt: Date.now(),
+              completedSteps: [],
+            },
+            {
+              id: 'raced-deposit-id',
+              network: 'mainnet',
+              recipient: masterAddress,
+              route,
+              quote: racedQuote,
+              expiresAt: Date.now() + 60_000,
+              state: 'awaiting_funds',
+              createdAt: Date.now(),
+              completedSteps: [],
+            },
+          ];
+          await writeDeposits(deposits, depositsPath);
+          return jsonResponse(quoteFixture);
+        }
+        throw new Error(`Unexpected URL: ${href}`);
+      }),
+    );
+
     const result = await fund(config, fundSchema.parse({ amount: '10', qr: false }), {
       path: depositsPath,
       qr: async () => ({ qrAscii: null, qrPath: null }),
-      baseline: async () => {
-        const deposits: Deposit[] = [
-          {
-            id: 'other-route',
-            network: 'mainnet',
-            recipient: masterAddress,
-            route: 'other-route',
-            quote: quoteFixture,
-            expiresAt: Date.now() + 60_000,
-            state: 'awaiting_funds',
-            baseline: '0',
-            createdAt: Date.now(),
-            completedSteps: [],
-          },
-          {
-            id: 'expired-same-route',
-            network: 'mainnet',
-            recipient: masterAddress,
-            route,
-            quote: quoteFixture,
-            expiresAt: Date.now() - 10_000,
-            state: 'awaiting_funds',
-            baseline: '0',
-            createdAt: Date.now() - 20_000,
-            completedSteps: [],
-          },
-          {
-            id: 'settled-same-route',
-            network: 'mainnet',
-            recipient: masterAddress,
-            route,
-            quote: quoteFixture,
-            expiresAt: Date.now() + 60_000,
-            state: 'settled',
-            baseline: '0',
-            createdAt: Date.now(),
-            completedSteps: [],
-          },
-          {
-            id: 'raced-deposit-id',
-            network: 'mainnet',
-            recipient: masterAddress,
-            route,
-            quote: racedQuote,
-            expiresAt: Date.now() + 60_000,
-            state: 'awaiting_funds',
-            baseline: '0',
-            createdAt: Date.now(),
-            completedSteps: [],
-          },
-        ];
-        await writeDeposits(deposits, depositsPath);
-        return '0';
-      },
     });
 
     expect(urls.some((u) => u.startsWith('https://api.relay.link'))).toBe(true);
@@ -223,7 +218,6 @@ describe('fund command coverage', () => {
       {
         path: nonRacedPath,
         relay: { quote: quoteSpy } as unknown as RelayClient,
-        baseline: async () => '0',
         qr: async () => ({ qrAscii: null, qrPath: null }),
       },
     );

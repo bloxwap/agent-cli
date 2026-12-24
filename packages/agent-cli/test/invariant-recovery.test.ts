@@ -283,14 +283,14 @@ test('unrelated ledger credits cannot settle a deposit and one transaction canno
     status: async () => ({ status: 'success', txHashes: ['linked'] }),
   } as never;
   await Promise.all([
-    pollDeposits('testnet', recipient, '100', { path: file, ledger, relay }),
-    pollDeposits('testnet', recipient, '100', { path: file, ledger, relay }),
+    pollDeposits('testnet', recipient, { path: file, ledger, relay }),
+    pollDeposits('testnet', recipient, { path: file, ledger, relay }),
   ]);
   expect((await readDeposits(file)).map((d) => d.state)).toEqual([
     'pending',
     'pending',
   ]);
-  await pollDeposits('testnet', recipient, '100', {
+  await pollDeposits('testnet', recipient, {
     path: file,
     relay,
     ledger: async () => [
@@ -409,7 +409,12 @@ test('paper outbox survives publication failure and retries once in both journal
   });
   await store.load();
   await store.load();
-  expect((await store.readTrades()).length).toBe(1);
+  const archivedFillTrades = (await readFile(store.tradesPath, 'utf8'))
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { sessionId?: string })
+    .filter((trade) => trade.sessionId === persisted.sessionId);
+  expect(archivedFillTrades.length).toBe(1);
   expect(
     (await readEvents(eventStore.path)).filter((e) => e.type === 'fill'),
   ).toHaveLength(1);
@@ -434,7 +439,12 @@ test('paper reset changes scope while preserving monotonic event cursors', async
   expect(
     (await readEvents(journal, cursor)).filter((e) => e.type === 'fill'),
   ).toHaveLength(1);
-  expect(await store.readTrades()).toHaveLength(1);
+  const nextSessionTrades = (await readFile(store.tradesPath, 'utf8'))
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { sessionId?: string })
+    .filter((trade) => trade.sessionId === next.sessionId);
+  expect(nextSessionTrades).toHaveLength(1);
 });
 
 test('paper fills settle only the exposure held during each funding interval', () => {

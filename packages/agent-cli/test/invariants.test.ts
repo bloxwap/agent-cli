@@ -400,7 +400,6 @@ test('funding rejects an origin decimals mismatch and shows verified units', asy
         fundSchema.parse({ amount: '50', originDecimals: 6, qr: false }),
         {
           path,
-          baseline: async () => '0',
           qr: async () => ({ qrAscii: null, qrPath: null }),
           relay: {
             quote: async () => ({
@@ -419,7 +418,6 @@ test('funding rejects an origin decimals mismatch and shows verified units', asy
       fundSchema.parse({ amount: '10', originDecimals: 6, qr: false }),
       {
         path,
-        baseline: async () => '0',
         qr: async () => ({ qrAscii: null, qrPath: null }),
         relay: {
           quote: async (request: { amount: string }) => ({
@@ -515,10 +513,10 @@ test('expired deposits and reduce-only actions do not block trading forever', as
     placeOrder(config, orderInput(), services),
   ).resolves.toBeTruthy();
   const sample = deposit({ baseline: '2' });
-  expect(advanceDeposit(sample, 'success', '2.6', { ledgerCredit: '1' })).toBe(
+  expect(advanceDeposit(sample, 'success', { ledgerCredit: '1' })).toBe(
     'settled',
   );
-  expect(advanceDeposit(sample, 'success', '3')).toBe('pending');
+  expect(advanceDeposit(sample, 'success')).toBe('pending');
 });
 
 test('an in-flight deposit poll does not drop a deposit added beside it', async () => {
@@ -535,7 +533,7 @@ test('an in-flight deposit poll does not drop a deposit added beside it', async 
     resumeStatus = resolve;
   });
   try {
-    const polling = pollDeposits('testnet', master, '0', {
+    const polling = pollDeposits('testnet', master, {
       path,
       ledger: async () => [],
       relay: {

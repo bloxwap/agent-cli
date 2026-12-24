@@ -19,7 +19,6 @@ import {
 import { renderQr } from '../src/funding/qr.js';
 import {
   PERPS_USDC,
-  parseQuote,
   RelayClient,
   validateQuote,
   type QuoteRequest,
@@ -215,7 +214,7 @@ describe('funding/qr coverage', () => {
 });
 
 describe('funding/relay coverage', () => {
-  test('RelayClient quote errors, status success/error, parseQuote fallbacks, and validateQuote edges', async () => {
+  test('RelayClient quote errors, status success/error, and validateQuote edges', async () => {
     const req: QuoteRequest = {
       user: ADDR_A,
       recipient: ADDR_A,
@@ -249,7 +248,7 @@ describe('funding/relay coverage', () => {
     // Missing depositAddress / requestId
     const missingReqId = structuredClone(quoteFixture);
     delete missingReqId.steps[0].requestId;
-    expect(() => parseQuote(missingReqId)).toThrow(
+    expect(() => validateQuote(missingReqId, req, 6, 0)).toThrow(
       /Quote missing deposit address\/requestId/,
     );
 
@@ -258,7 +257,7 @@ describe('funding/relay coverage', () => {
     withAppFees.fees = { appFees: { amount: '5' } };
     delete withAppFees.details.minAmount;
     delete withAppFees.details.expiresAt;
-    expect(parseQuote(withAppFees)).toMatchObject({
+    expect(validateQuote(withAppFees, req, 6, -1)).toMatchObject({
       fees: { app: { amount: '5' }, gas: null, relayer: null },
       minAmount: '0',
       expiresAt: 0,
@@ -266,7 +265,7 @@ describe('funding/relay coverage', () => {
 
     const emptyFees = structuredClone(quoteFixture);
     emptyFees.fees = {};
-    expect(parseQuote(emptyFees).fees).toMatchObject({
+    expect(validateQuote(emptyFees, req, 6, 0).fees).toMatchObject({
       app: null,
       gas: null,
       relayer: null,
@@ -543,9 +542,7 @@ describe('funding/status and funding/store coverage', () => {
         state: 'settled',
       });
       await writeDeposits([settledNoEvents], path);
-      expect(
-        await pollDeposits('testnet', ADDR_A, '0', { path }),
-      ).toHaveLength(1);
+      expect(await pollDeposits('testnet', ADDR_A, { path })).toHaveLength(1);
 
       const settledWithEvents = makeDeposit({
         id: 'dep-settled-2',
@@ -553,9 +550,7 @@ describe('funding/status and funding/store coverage', () => {
         pendingEvents: [{ eventId: 'evt-1', state: 'settled' }],
       });
       await writeDeposits([settledWithEvents], path);
-      expect(
-        await pollDeposits('testnet', ADDR_A, '0', { path }),
-      ).toHaveLength(1);
+      expect(await pollDeposits('testnet', ADDR_A, { path })).toHaveLength(1);
       expect((await readDeposits(path))[0].pendingEvents).toEqual([]);
 
       // pollDeposits with default relay & defaultLedger (testnet success) + 2 active deposits where 2nd has smaller createdAt + duplicate-case destinationTxHashes
@@ -579,7 +574,7 @@ describe('funding/status and funding/store coverage', () => {
           return jsonResponse({ status: 'waiting' });
         }),
       );
-      const polledTestnet = await pollDeposits('testnet', ADDR_A, '0', {
+      const polledTestnet = await pollDeposits('testnet', ADDR_A, {
         path,
       });
       expect(polledTestnet).toHaveLength(2);
@@ -596,7 +591,7 @@ describe('funding/status and funding/store coverage', () => {
           throw new Error('network down');
         }),
       );
-      const polledMainnet = await pollDeposits('mainnet', ADDR_A, '0', {
+      const polledMainnet = await pollDeposits('mainnet', ADDR_A, {
         path,
       });
       expect(polledMainnet).toHaveLength(1);
@@ -702,15 +697,12 @@ describe('paper/schema and paper/store coverage', () => {
     expect(paperStateSchema.safeParse(badCounters).success).toBe(false);
   });
 
-  test('PaperStore legacy session migration, readTrades, orderResult, orderOperation, and reset errors', async () => {
+  test('PaperStore legacy session migration, orderResult, orderOperation, and reset errors', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'bloxwap-pstore-cov-'));
     try {
       const store = new PaperStore(join(dir, 'main'));
 
-      // readTrades when trades.jsonl doesn't exist -> returns []
-      expect(await store.readTrades()).toEqual([]);
-
-      // Legacy state without sessionId + legacy trade line without sessionId
+      // Legacy state without sessionId migrates deterministically
       const legacyDir = join(dir, 'legacy');
       await mkdir(legacyDir, { recursive: true });
       const legacyStore = new PaperStore(legacyDir);
@@ -720,28 +712,8 @@ describe('paper/schema and paper/store coverage', () => {
       >;
       delete rawState.sessionId;
       await writeFile(legacyStore.statePath, JSON.stringify(rawState));
-      const legacyTrade = {
-        tid: 1,
-        time: 12345,
-        coin: 'BTC',
-        side: 'B',
-        sz: '1',
-        px: '100',
-        fee: '0.045',
-        feeRate: '0.00045',
-        taker: true,
-      };
-      await writeFile(
-        legacyStore.tradesPath,
-        JSON.stringify(legacyTrade) + '\n',
-      );
       const loadedLegacy = await legacyStore.load();
       expect(loadedLegacy.sessionId).toBe('legacy-12345');
-      expect(await legacyStore.readTrades()).toHaveLength(1);
-
-      // readTrades with terminated invalid JSON line -> throws non-ENOENT error
-      await writeFile(legacyStore.tradesPath, '{invalid-json}\n');
-      await expect(legacyStore.readTrades()).rejects.toThrow();
 
       // orderOperation replay (same requestHash) and conflict (different requestHash)
       const wire = { a: 0, b: true, p: '100', s: '1', c: CLOID_1 };

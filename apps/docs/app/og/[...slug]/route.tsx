@@ -19,8 +19,5 @@ export async function GET(_request: Request, { params }: { params: Promise<{ slu
 
   const page = source.getPages().find((entry) => socialImageSegments(entry.slugs).join('/') === key);
   if (!page) return new Response('Not found', { status: 404 });
-  const category = page.slugs[0] === 'api' ? 'API REFERENCE'
-    : page.slugs[0] === 'guides' ? 'GUIDES'
-    : page.slugs[0] === 'playground' ? 'PLAYGROUND' : 'DOCUMENTATION';
-  return renderSocialCard({ title: page.data.title, description: page.data.description ?? '', category });
+  return renderSocialCard({ title: page.data.title, description: page.data.description ?? '', category: 'DOCUMENTATION' });
 }

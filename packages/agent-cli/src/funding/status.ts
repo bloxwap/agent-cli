@@ -35,7 +35,7 @@ const started = new Set([
 export function isTerminalDeposit(state: DepositState) {
   return terminal.has(state);
 }
-export interface LedgerUpdate {
+interface LedgerUpdate {
   time: number;
   hash?: string;
   delta?: { type?: string; usdc?: string };
@@ -82,7 +82,6 @@ export function matchLedgerDeposit(
 export function advanceDeposit(
   deposit: Deposit,
   relayStatus: string,
-  _balance = '0',
   options: {
     now?: number;
     ledgerCredit?: string | null;
@@ -131,7 +130,6 @@ async function defaultLedger(
 export async function pollDeposits(
   network: Deposit['network'],
   recipient: string,
-  balance: string,
   options: {
     path?: string;
     relay?: RelayClient;
@@ -234,7 +232,7 @@ export async function pollDeposits(
         deposit.ledgerHash = credit.hash;
         deposit.ledgerCredit = credit.usdc;
       }
-      const next = advanceDeposit(deposit, status.status, balance, {
+      const next = advanceDeposit(deposit, status.status, {
         now: options.now,
         ledgerCredit: ambiguous ? null : (deposit.ledgerCredit ?? null),
       });
@@ -275,7 +273,7 @@ export async function assertDepositsSettled(
         isTerminalDeposit(deposit.state)
       )
         continue;
-      const next = advanceDeposit(deposit, 'unknown', deposit.baseline, {
+      const next = advanceDeposit(deposit, 'unknown', {
         now,
       });
       if (next === 'expired') deposit.state = next;

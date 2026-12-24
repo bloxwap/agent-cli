@@ -145,13 +145,13 @@ test('a pending deposit reuses its own attributed credit when Relay succeeds', a
       },
     ],
   };
-  await pollDeposits('testnet', master, '1', options);
+  await pollDeposits('testnet', master, options);
   expect((await readDeposits(p))[0]).toMatchObject({
     state: 'pending',
     ledgerHash: 'credit',
   });
   relayStatus = 'success';
-  await pollDeposits('testnet', master, '1', options);
+  await pollDeposits('testnet', master, options);
   expect((await readDeposits(p))[0].state).toBe('settled');
 });
 
@@ -209,7 +209,6 @@ test('cached quote requests include origin decimals and are revalidated', async 
   const options = {
     path: p,
     relay,
-    baseline: async () => '0',
     qr: async () => ({ qrAscii: null, qrPath: null }),
   };
   await fund(
@@ -407,7 +406,11 @@ test('paper archive keeps advancing beyond the 500-trade display buffer', async 
   await writeFile(store.statePath, JSON.stringify(full));
   await store.update((state) => applyFill(state, fill()));
   expect((await store.load()).trades.at(-1)?.tid).toBe(501);
-  expect((await store.readTrades()).at(-1)?.tid).toBe(501);
+  const archivedTrades = (await readFile(store.tradesPath, 'utf8'))
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { tid: number });
+  expect(archivedTrades.at(-1)?.tid).toBe(501);
   expect((await store.load()).trades).toHaveLength(500);
 });
 

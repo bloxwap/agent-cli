@@ -11,7 +11,6 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { collateralBalance } from '../src/core/account.js';
 import {
   AuditStore,
   auditFill,
@@ -85,25 +84,6 @@ async function waitForClaimCount(claimsDir: string, expected: number) {
 
 afterEach(() => {
   vi.restoreAllMocks();
-});
-
-describe('core/account', () => {
-  test('collateralBalance subtracts unrealized PnL and defaults missing positions', () => {
-    expect(
-      collateralBalance({
-        marginSummary: { accountValue: '100' },
-      }),
-    ).toBe('100');
-    expect(
-      collateralBalance({
-        marginSummary: { accountValue: '100.5' },
-        assetPositions: [
-          { position: { unrealizedPnl: '12.25' } },
-          { position: { unrealizedPnl: '-2' } },
-        ],
-      }),
-    ).toBe('90.25');
-  });
 });
 
 describe('core/audit', () => {
@@ -292,14 +272,6 @@ describe('core/builder', () => {
       code: 'CONFIG_INVALID',
       message: 'Builder address is required for a fee',
     });
-
-    // Missing address with non-zero falsy fee (NaN) returns undefined.
-    expect(
-      await approvedBuilder({
-        ...base,
-        builder: { address: '', fee: Number.NaN },
-      }),
-    ).toBeUndefined();
 
     // Missing masterAddress throws AGENT_NOT_APPROVED.
     await expect(

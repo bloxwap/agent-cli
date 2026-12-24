@@ -32,7 +32,6 @@ export async function renderSocialCard(options: {
 }): Promise<ImageResponse> {
   const [bold, black, image] = await assets;
   const title = clamp(options.title, 66);
-  const split = title.indexOf(' for ');
   const accent = '#ffbb32';
   const longest = Math.max(...title.split(/\s+/).map((word) => word.length));
   const size = Math.min(
@@ -69,34 +68,18 @@ export async function renderSocialCard(options: {
             {options.category.toUpperCase()}
           </div>
         )}
-        {options.home && split > 0 ? (
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              fontSize: 90,
-              letterSpacing: -1.5,
-              lineHeight: 1.05,
-              fontWeight: 700,
-            }}
-          >
-            <span>{title.slice(0, split)}</span>
-            <span style={{ color: accent }}>{title.slice(split).trim()}</span>
-          </div>
-        ) : (
-          <div
-            style={{
-              fontSize: size,
-              lineHeight: 1.04,
-              letterSpacing: -1.5,
-              fontWeight: 900,
-              lineClamp: 3,
-              wordBreak: 'break-word',
-            }}
-          >
-            {title}
-          </div>
-        )}
+        <div
+          style={{
+            fontSize: size,
+            lineHeight: 1.04,
+            letterSpacing: -1.5,
+            fontWeight: 900,
+            lineClamp: 3,
+            wordBreak: 'break-word',
+          }}
+        >
+          {title}
+        </div>
         <div style={{ marginTop: 24, color: '#c5c6c8', fontSize: 28, fontWeight: 700, lineHeight: 1.24, lineClamp: 4 }}>
           {description}
         </div>

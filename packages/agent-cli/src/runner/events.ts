@@ -28,7 +28,7 @@ export const eventTypes = [
   'journal_repaired',
 ] as const;
 export type EventType = (typeof eventTypes)[number];
-export const eventSchema = z.object({
+const eventSchema = z.object({
   seq: z.number().int().positive(),
   eventId: z.string().optional(),
   scope: z.string().optional(),

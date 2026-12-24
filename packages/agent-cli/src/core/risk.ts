@@ -11,7 +11,7 @@ export interface RiskIntent {
   leverage: number;
   reduceOnly?: boolean;
 }
-export interface RiskState {
+interface RiskState {
   positionSize: string;
   dailyLoss: string;
   openOrders: number;

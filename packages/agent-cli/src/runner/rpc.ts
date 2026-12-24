@@ -30,7 +30,7 @@ import {
   runningInfo,
   type Runner,
 } from './lifecycle.js';
-export interface RpcAuth {
+interface RpcAuth {
   secret: string;
   token: string;
   pid: number;
@@ -121,7 +121,7 @@ const aliases: Record<string, string> = {
   'config.get': 'config',
   'runner.shutdown': 'shutdown',
 };
-export const routedCommands = new Set([
+const routedCommands = new Set([
   'market',
   'status',
   'balance',
@@ -761,7 +761,7 @@ export async function routeToRunner(
     return { routed: false as const };
   const config = await loadConfig(context.configPath);
   const mode: Mode =
-    context.paper === true || name === 'paper'
+    context.paper === true
       ? 'paper'
       : context.paper === false
         ? 'live'

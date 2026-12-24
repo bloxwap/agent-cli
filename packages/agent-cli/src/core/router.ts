@@ -16,7 +16,7 @@ export interface Context {
   runner?: boolean;
   streaming?: boolean;
 }
-export interface Command {
+interface Command {
   description: string;
   schema: z.ZodType;
   execute: (
@@ -24,7 +24,7 @@ export interface Command {
     context: Context,
   ) => Promise<unknown>;
 }
-export let routing:
+let routing:
   | ((
       name: string,
       input: Record<string, unknown>,

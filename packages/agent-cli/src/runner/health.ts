@@ -1,5 +1,4 @@
 import { executionScope } from '../core/operations.js';
-import { collateralBalance } from '../core/account.js';
 import { expiryWarnings } from '../wallet/expiry.js';
 import {
   activeRunner,
@@ -9,7 +8,6 @@ import {
 } from './lifecycle.js';
 import type { Subscriptions } from './subscriptions.js';
 import { events } from './events.js';
-import { hlInfo } from '../core/http.js';
 import { pollDeposits } from '../funding/status.js';
 import { normalizeError } from '../errors/index.js';
 import type { Mode } from '../core/mode.js';
@@ -52,16 +50,9 @@ export function startHeartbeat(runner: Runner, subscriptions: Subscriptions) {
         });
         await expiryWarnings(runner.config);
         if (runner.config.masterAddress) {
-          const state = await hlInfo<{
-            marginSummary: { accountValue: string };
-            assetPositions: { position: { unrealizedPnl: string } }[];
-          }>(runner.config.network, 'clearinghouseState', {
-            user: runner.config.masterAddress,
-          });
           await pollDeposits(
             runner.config.network,
             runner.config.masterAddress,
-            collateralBalance(state),
           );
         }
       })

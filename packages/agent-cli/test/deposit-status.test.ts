@@ -15,27 +15,12 @@ test('settlement requires Relay success plus attributed ledger evidence', () => 
     createdAt: 0,
     completedSteps: [],
   } satisfies Deposit;
-  expect(advanceDeposit(deposit, 'success', '3')).toBe('pending');
-  expect(advanceDeposit(deposit, 'success', '2.9', { ledgerCredit: '1' })).toBe(
+  expect(advanceDeposit(deposit, 'success')).toBe('pending');
+  expect(advanceDeposit(deposit, 'success', { ledgerCredit: '1' })).toBe(
     'settled',
   );
-  expect(advanceDeposit(deposit, 'failed', '3')).toBe('pending');
-  expect(advanceDeposit({ ...deposit, state: 'settled' }, 'failed', '0')).toBe(
+  expect(advanceDeposit(deposit, 'failed')).toBe('pending');
+  expect(advanceDeposit({ ...deposit, state: 'settled' }, 'failed')).toBe(
     'settled',
   );
-});
-test('marked PnL changes do not count as a deposit receipt', async () => {
-  const { collateralBalance } = await import('../src/core/account.js');
-  expect(
-    collateralBalance({
-      marginSummary: { accountValue: '110' },
-      assetPositions: [{ position: { unrealizedPnl: '60' } }],
-    }),
-  ).toBe('50');
-  expect(
-    collateralBalance({
-      marginSummary: { accountValue: '90' },
-      assetPositions: [{ position: { unrealizedPnl: '-10' } }],
-    }),
-  ).toBe('100');
 });

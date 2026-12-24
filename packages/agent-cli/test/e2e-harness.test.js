@@ -11,10 +11,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import {
-  requireTestnetEnvironment,
-  testnetLifecycle,
-} from '../scripts/testnet-lifecycle.mjs';
+import { testnetLifecycle } from '../scripts/testnet-lifecycle.mjs';
+import { requireTestnetEnvironment } from '../scripts/testnet-signers.mjs';
 import { verifyTestnetReport } from '../scripts/testnet-report.mjs';
 
 function fixture(overrides = {}) {

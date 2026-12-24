@@ -5,13 +5,6 @@ import { HttpTransport } from '@bloxwap/hyperliquid/transport/http';
 import { WebSocketTransport } from '@bloxwap/hyperliquid/transport/websocket';
 import type { AbstractViemLocalAccount } from '@bloxwap/hyperliquid/signing';
 import { MetaCache, metaCache } from './meta.js';
-export {
-  MetaCache,
-  metaCache,
-  roundPrice,
-  roundSize,
-  type Market,
-} from './meta.js';
 export type Signer = AbstractViemLocalAccount;
 // Bound SDK generic depth at the adapter boundary; runtime clients remain unchanged.
 const Exchange = ExchangeClient as unknown as new (options: {

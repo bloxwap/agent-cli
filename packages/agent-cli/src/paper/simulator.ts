@@ -4,12 +4,12 @@ import { AgentCliError } from '../errors/index.js';
 // Deterministic local fill simulator for paper trading. Every function mutates
 // the passed PaperState in place and reports what happened so callers can emit
 // events; nothing here performs network or clock access unless values are passed in.
-export const PAPER_TAKER_FEE = 0.00045; // Hyperliquid base taker, 4.5 bps
-export const PAPER_MAKER_FEE = 0.00015; // Hyperliquid base maker, 1.5 bps
-export const PAPER_FUNDING_INTERVAL_MS = 3_600_000; // funding accrues hourly
+const PAPER_TAKER_FEE = 0.00045; // Hyperliquid base taker, 4.5 bps
+const PAPER_MAKER_FEE = 0.00015; // Hyperliquid base maker, 1.5 bps
+const PAPER_FUNDING_INTERVAL_MS = 3_600_000; // funding accrues hourly
 export const MAX_STATE_TRADES = 500;
 const SCALE = 10n ** 18n;
-export type Side = 'B' | 'A';
+type Side = 'B' | 'A';
 export interface BookLevel {
   px: string;
   sz: string;
@@ -18,7 +18,7 @@ export interface PaperBook {
   bids: BookLevel[]; // descending
   asks: BookLevel[]; // ascending
 }
-export interface PaperPosition {
+interface PaperPosition {
   coin: string;
   size: string; // signed decimal
   entryPx: string;
@@ -90,7 +90,7 @@ const d = (value: string) => parseUsdc(value, 18);
 const f = (value: bigint) => formatUsdc(value, 18);
 const cashUnits = (value: bigint) => (value / 10n ** 10n) * 10n ** 10n;
 const abs = (value: bigint) => (value < 0n ? -value : value);
-export const builderFeeFraction = (builderFee: number) =>
+const builderFeeFraction = (builderFee: number) =>
   Math.max(0, builderFee) / 100_000; // config tenths of a bp; f=10 -> 1 bp = 0.0001
 export const tradeFeeRate = (taker: boolean, builderFee: number) =>
   (taker ? PAPER_TAKER_FEE : PAPER_MAKER_FEE) + builderFeeFraction(builderFee);
@@ -141,8 +141,8 @@ export function leverageOf(state: PaperState, coin: string) {
     state.leverage[coin] ?? { type: 'cross' as const, value: 1 }
   );
 }
-export const maintenanceRate = (maxLeverage: number) => 1 / (2 * maxLeverage);
-export function unrealizedPnl(position: PaperPosition, markPx: string) {
+const maintenanceRate = (maxLeverage: number) => 1 / (2 * maxLeverage);
+function unrealizedPnl(position: PaperPosition, markPx: string) {
   return (d(position.size) * (d(markPx) - d(position.entryPx))) / SCALE;
 }
 export function initialMargin(position: PaperPosition, markPx: string) {
@@ -152,7 +152,7 @@ export function initialMargin(position: PaperPosition, markPx: string) {
     SCALE
   );
 }
-export function maintenanceMargin(
+function maintenanceMargin(
   position: PaperPosition,
   markPx: string,
   maxLeverage: number,
@@ -199,7 +199,7 @@ function pushTrade(state: PaperState, trade: PaperTrade) {
   state.trades.push(trade);
   return trade;
 }
-export interface FillInput {
+interface FillInput {
   coin: string;
   side: Side;
   sz: string;
@@ -307,7 +307,7 @@ export function applyFill(state: PaperState, input: FillInput): PaperTrade {
     ...(realized !== 0n ? { realizedPnl: f(realized) } : {}),
   });
 }
-export interface WalkResult {
+interface WalkResult {
   filledSz: string;
   avgPx: string | null;
   trades: PaperTrade[];
@@ -407,7 +407,7 @@ export function assertInitialMargin(
       available: f(available),
     });
 }
-export interface RestInput {
+interface RestInput {
   coin: string;
   side: Side;
   sz: string;
@@ -451,7 +451,7 @@ export function cancelOrder(state: PaperState, oid: number): PaperOrder | null {
   state.orders = state.orders.filter((o) => o.oid !== oid);
   return order;
 }
-export interface MarketTick {
+interface MarketTick {
   bestBid?: string;
   bestAsk?: string;
   lastTradePx?: string;
@@ -481,7 +481,7 @@ function triggered(
   const stopping = order.side === 'A' ? px <= trigger : px >= trigger;
   return stopping ? price : null;
 }
-export interface MatchResult {
+interface MatchResult {
   fills: PaperTrade[];
   filledOids: number[];
   cancelledOids: number[];

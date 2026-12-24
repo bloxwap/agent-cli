@@ -49,15 +49,6 @@ export function formatUsdc(value: bigint, decimals: number): string {
     .replace(TRAILING_ZEROS_RE, '');
   return `${negative ? '-' : ''}${absolute / scale}.${fraction}`;
 }
-export const toHyperCore = (evm: bigint) => evm * 100n;
-export function fromHyperCore(core: bigint) {
-  if (core % 100n !== 0n)
-    throw new AgentCliError(
-      'INVALID_SIZE',
-      'Conversion would lose HyperCore precision',
-    );
-  return core / 100n;
-}
 
 // Expand finite JS numbers without scientific notation before exact parsing.
 export function decimalNumber(value: number): string {

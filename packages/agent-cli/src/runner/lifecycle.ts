@@ -20,7 +20,7 @@ import {
   type FileLease,
 } from '../core/lock.js';
 export const STARTUP_TIMEOUT_MS = 30_000;
-export interface RunnerInfo {
+interface RunnerInfo {
   pid: number;
   startedAt: number;
   network: Config['network'];
@@ -33,19 +33,7 @@ export interface RunnerInfo {
 }
 export const runnerPidPath = (mode: Mode = 'live') =>
   join(mode === 'paper' ? paperDir() : stateDir(), 'runner.pid');
-export function isAlive(pid: number) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
-  }
-}
-export interface RunnerSession {
-  info: RunnerInfo;
-  secret: string;
-}
-export type RunnerPidState =
+type RunnerPidState =
   | { state: 'missing' }
   | { state: 'unresponsive'; info: RunnerInfo }
   | { state: 'ready'; info: RunnerInfo; secret: string };

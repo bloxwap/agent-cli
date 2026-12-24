@@ -8,7 +8,7 @@ import { AgentCliError } from '../errors/index.js';
 import { events } from '../runner/events.js';
 import { parseUsdc } from './amounts.js';
 import { quoteSchema, type RelayQuote } from './relay.js';
-export const depositStates = [
+const depositStates = [
   'awaiting_funds',
   'pending',
   'settled',
@@ -26,7 +26,7 @@ export interface Deposit {
   quote: RelayQuote;
   expiresAt: number;
   state: DepositState;
-  baseline: string;
+  baseline?: string;
   createdAt: number;
   completedSteps: string[];
   ledgerHash?: string;
@@ -47,7 +47,7 @@ const depositSchema = z
     quote: quoteSchema,
     expiresAt: z.number().int().nonnegative(),
     state: z.enum(depositStates),
-    baseline: z.string().regex(/^-?\d+(\.\d{1,18})?$/),
+    baseline: z.string().regex(/^-?\d+(\.\d{1,18})?$/).optional(),
     createdAt: z.number().int().nonnegative(),
     completedSteps: z.array(z.string()),
     ledgerHash: z.string().optional(),
@@ -119,7 +119,7 @@ const depositsSchema = z.array(depositSchema).superRefine((deposits, ctx) => {
     });
 });
 export type DepositAccount = Pick<Deposit, 'network' | 'recipient'>;
-export const depositKey = (
+const depositKey = (
   deposit: Pick<Deposit, 'id' | 'network' | 'recipient'>,
 ) => `${deposit.network}:${deposit.recipient.toLowerCase()}:${deposit.id}`;
 export function selectDeposit(

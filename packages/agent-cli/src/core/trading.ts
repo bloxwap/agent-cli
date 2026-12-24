@@ -12,7 +12,8 @@ import {
   assertApprovalIdentity,
   type Config,
 } from './config.js';
-import type { ExchangeAdapter, Market, Signer } from './hlclient.js';
+import type { ExchangeAdapter, Signer } from './hlclient.js';
+import type { Market } from './meta.js';
 import { nextNonce } from './nonce.js';
 import { hlInfo } from './http.js';
 import { type AccountState, type OpenOrder } from '../commands/read.js';

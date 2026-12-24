@@ -1,4 +1,4 @@
-export interface CommandManifestEntry {
+interface CommandManifestEntry {
   name: string;
   description: string;
   load: () => Promise<unknown>;

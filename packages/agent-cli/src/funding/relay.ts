@@ -126,11 +126,8 @@ function parseQuoteValidated(quote: RelayQuote) {
     steps: quote.steps,
   };
 }
-export function parseQuote(quote: RelayQuote) {
-  return parseQuoteValidated(quoteSchema.parse(quote));
-}
 
-export const relayStatusSchema = z
+const relayStatusSchema = z
   .object({
     status: z.string(),
     txHashes: z.array(z.string().min(1)).optional(),

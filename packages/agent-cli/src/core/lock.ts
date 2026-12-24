@@ -20,9 +20,9 @@ const heldLocks = new AsyncLocalStorage<Set<string>>();
 
 // A live or unverified holder is never evicted. This is the acquisition
 // timeout; elapsed time alone is never evidence that a holder is dead.
-export const LOCK_STALE_MS = 120_000;
+const LOCK_STALE_MS = 120_000;
 
-export interface LockRecord {
+interface LockRecord {
   pid: number;
   createdAt: number;
   token: string;

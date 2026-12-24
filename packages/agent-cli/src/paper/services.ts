@@ -266,7 +266,7 @@ type WireOrder = {
     | { trigger: { isMarket: boolean; triggerPx: string; tpsl: 'tp' | 'sl' } };
   c?: string;
 };
-export type PaperEmit = (type: string, payload: unknown) => Promise<void>;
+type PaperEmit = (type: string, payload: unknown) => Promise<void>;
 // Local exchange adapter: fills orders against live mainnet market data while
 // running the same simulator accounting as the paper runner.
 export function paperExchange(

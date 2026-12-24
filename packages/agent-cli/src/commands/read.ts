@@ -1,4 +1,3 @@
-import { collateralBalance } from '../core/account.js';
 import { runnerHealth } from '../runner/health.js';
 import { z } from 'zod';
 import { register, type Context } from '../core/router.js';
@@ -166,11 +165,7 @@ export async function readCommand(name: string, config: Config) {
         : Promise.resolve(0),
       runnerHealth(),
     ]);
-    const deposits = await pollDeposits(
-      config.network,
-      config.masterAddress,
-      collateralBalance(state),
-    );
+    const deposits = await pollDeposits(config.network, config.masterAddress);
     return {
       balance: accountBalance(state),
       positions: positions(state),

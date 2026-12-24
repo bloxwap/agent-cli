@@ -26,7 +26,6 @@ import { health, runnerHealth, startHeartbeat } from '../src/runner/health.js';
 import {
   Runner,
   activeRunner,
-  isAlive,
   runnerPidPath,
   runningInfo,
   setActiveRunner,
@@ -414,39 +413,37 @@ describe('runner/health coverage', () => {
       lastFill: null,
     } as unknown as Subscriptions;
 
-    // Without masterAddress -> skips hlInfo & pollDeposits
+    // Without masterAddress -> skips pollDeposits
     const noMaster = new Runner(migrate({}), dir);
     startHeartbeat(noMaster, subs);
     await noMaster.shutdown();
 
-    // With masterAddress & failing fetch -> enters .catch and logs error event
-    const withMaster = new Runner(
-      migrate({ masterAddress: '0x' + 'c'.repeat(40) }),
-      dir,
-    );
-    const appendSpy = vi.spyOn(events, 'append');
-    startHeartbeat(withMaster, subs);
-    await withMaster.shutdown();
-    expect(appendSpy).toHaveBeenCalledWith(
-      'error',
-      expect.objectContaining({ ok: false }),
-      expect.any(Object),
-    );
+    // With masterAddress & corrupt deposits.json -> enters .catch and logs error event
+    const depositsPath = join(stateDir(), 'deposits.json');
+    await mkdir(stateDir(), { recursive: true });
+    await writeFile(depositsPath, '{corrupt');
+    try {
+      const withMaster = new Runner(
+        migrate({ masterAddress: '0x' + 'c'.repeat(40) }),
+        dir,
+      );
+      const appendSpy = vi.spyOn(events, 'append');
+      startHeartbeat(withMaster, subs);
+      await withMaster.shutdown();
+      expect(appendSpy).toHaveBeenCalledWith(
+        'error',
+        expect.objectContaining({ ok: false }),
+        expect.any(Object),
+      );
+    } finally {
+      await unlink(depositsPath).catch(() => {});
+    }
   });
 });
 
 describe('runner/lifecycle coverage', () => {
-  test('runnerPidPath(paper) and isAlive cover live, dead, and EPERM processes', () => {
+  test('runnerPidPath(paper) targets paper state directory', () => {
     expect(runnerPidPath('paper')).toContain('paper');
-    expect(isAlive(process.pid)).toBe(true);
-    expect(isAlive(2147483647)).toBe(false);
-
-    vi.spyOn(process, 'kill').mockImplementationOnce(() => {
-      const err = new Error('EPERM') as NodeJS.ErrnoException;
-      err.code = 'EPERM';
-      throw err;
-    });
-    expect(isAlive(12345)).toBe(true);
   });
 
   test('runningInfo handles corrupt pid, dead-on-second-check, unknown holder, activeRunner, startup timeout, and ping token mismatch', async () => {

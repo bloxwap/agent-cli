@@ -13,6 +13,19 @@ const store = () =>
   new PaperStore(
     join(homedir(), '.bloxwap', `paper-test-${process.pid}-${counter++}`),
   );
+async function readArchivedTrades(paper: PaperStore) {
+  const { sessionId } = await paper.load();
+  try {
+    return (await readFile(paper.tradesPath, 'utf8'))
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { sessionId?: string; px: string; sz: string })
+      .filter((trade) => trade.sessionId === sessionId);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
 test('store round-trips state and archives trades', async () => {
   const paper = store();
   await paper.reset(5000);
@@ -42,7 +55,7 @@ test('store round-trips state and archives trades', async () => {
   expect(loaded.positions[0].size).toBe('1');
   expect(loaded.orders[0].limitPx).toBe('101');
   expect(loaded.trades).toHaveLength(1);
-  const archived = await paper.readTrades();
+  const archived = await readArchivedTrades(paper);
   expect(archived).toHaveLength(1);
   expect(archived[0]).toMatchObject({ px: '100', sz: '1' });
   const journal = await readFile(join(paper.directory, 'trades.jsonl'), 'utf8');
@@ -73,7 +86,7 @@ test('missing state starts at 10000 and reset restores a clean account', async (
   const reset = await paper.load();
   expect(reset.balance).toBe('250');
   expect(reset.positions).toEqual([]);
-  expect(await paper.readTrades()).toEqual([]);
+  expect(await readArchivedTrades(paper)).toEqual([]);
 });
 test('updates serialize through the lock and compose', async () => {
   const paper = store();

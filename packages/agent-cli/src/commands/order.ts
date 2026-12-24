@@ -38,7 +38,7 @@ export const orderSchema = z.object({
   slippage: z.number().min(0).max(0.1).default(0.01),
   intent: z.string().optional(),
 });
-export type OrderInput = z.infer<typeof orderSchema>;
+type OrderInput = z.infer<typeof orderSchema>;
 export async function prepareOrder(
   config: Config,
   input: OrderInput,
@@ -262,7 +262,7 @@ register('order', {
     placeOrder(await commandConfig(context), input as OrderInput),
 });
 
-export function boundedMarketPrice(
+function boundedMarketPrice(
   mid: string,
   slippage: number,
   side: 'buy' | 'sell',

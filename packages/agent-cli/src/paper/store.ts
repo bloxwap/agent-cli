@@ -5,21 +5,15 @@ import { atomicWrite } from '../core/files.js';
 import { paperDir } from '../core/mode.js';
 import { AgentCliError } from '../errors/index.js';
 import { withFileLock } from '../core/lock.js';
-import { appendOnce, repairTornTail } from '../core/journal.js';
+import { appendOnce } from '../core/journal.js';
 import { requestDigest } from '../core/operations.js';
 import { EventStore } from '../runner/events.js';
-import {
-  paperStateSchema,
-  paperTradeSchema,
-  paperOrderResultSchema,
-} from './schema.js';
+import { paperStateSchema, paperOrderResultSchema } from './schema.js';
 import {
   initialPaperState,
   MAX_STATE_TRADES,
   type PaperState,
-  type PaperTrade,
 } from './simulator.js';
-export const PAPER_STATE_VERSION = 1 as const;
 export class PaperStore {
   private emit: (type: string, data: unknown) => Promise<void>;
   constructor(
@@ -180,27 +174,6 @@ export class PaperStore {
       const state = await this.read();
       await this.drain(state); // fail before another mutation if publication is blocked
       return this.updateLoaded(state, mutate);
-    });
-  }
-  async readTrades(): Promise<PaperTrade[]> {
-    const state = await this.load();
-    return withFileLock(this.tradesPath + '.lock', async () => {
-      await repairTornTail(this.tradesPath);
-      try {
-        return (await readFile(this.tradesPath, 'utf8'))
-          .split('\n')
-          .filter(Boolean)
-          .map((line) => JSON.parse(line))
-          .filter(
-            (t) =>
-              t.sessionId === state.sessionId ||
-              (!t.sessionId && state.sessionId.startsWith('legacy-')),
-          )
-          .map((t) => paperTradeSchema.parse(t));
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-        throw error;
-      }
     });
   }
   async orderResult(cloid: string): Promise<unknown | null> {
