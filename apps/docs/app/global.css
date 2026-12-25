@@ -18,7 +18,6 @@
 @theme inline {
   --font-sans: var(--hig-font-sans);
   --font-mono: var(--hig-font-mono);
-  --text-3xs: 0.625rem;
   --text-2xs: 0.6875rem;
   --radius-sm: var(--hig-radius-sm);
   --radius-md: var(--hig-radius-md);

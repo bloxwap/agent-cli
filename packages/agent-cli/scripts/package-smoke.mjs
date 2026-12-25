@@ -13,15 +13,17 @@ import { join, resolve } from 'node:path';
 
 const scratch = process.env.RUNNER_TEMP || tmpdir();
 const directory = mkdtempSync(join(scratch, 'bloxwap-package-'));
-const jsonCommand = (command, args, cwd = directory) =>
+const jsonCommand = (command, args, cwd = directory, env = process.env) =>
   JSON.parse(
     execFileSync(command, args, {
       cwd,
+      env,
       input: '',
       encoding: 'utf8',
       timeout: 120_000,
     }),
   );
+let skillRun = 0;
 function smoke(command, prefix = [], cwd = directory) {
   const help = jsonCommand(command, [...prefix, '--help'], cwd);
   assert.equal(help.ok, true, 'CLI help failed');
@@ -32,6 +34,19 @@ function smoke(command, prefix = [], cwd = directory) {
   const schema = jsonCommand(command, [...prefix, 'schema', 'order'], cwd);
   assert.equal(schema.ok, true, 'Order schema failed');
   assert.ok(schema.data.input.properties.coin, 'Order input schema missing');
+  const codexHome = join(directory, `codex-smoke-${++skillRun}`);
+  const skill = jsonCommand(
+    command,
+    [...prefix, 'skill', 'install', '--target', 'codex'],
+    cwd,
+    { ...process.env, CODEX_HOME: codexHome },
+  );
+  assert.equal(skill.ok, true, 'Skill install failed');
+  assert.equal(skill.data.changed, true, 'Skill install did not write file');
+  assert.ok(
+    statSync(skill.data.path).isFile(),
+    'Installed SKILL.md missing on disk',
+  );
 }
 
 try {

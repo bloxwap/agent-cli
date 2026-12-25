@@ -5,7 +5,7 @@ export function baseOptions(): BaseLayoutProps {
   return {
     nav: {
       title: <span className="brand">
-        {/* Use the supplied Bloxwap artwork (brand/marks/bloxwap-icon-green.svg); the mark is never redrawn. */}
+        {/* Use the supplied Bloxwap mark (/icon.svg); the mark is never redrawn. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={assetUrl('/icon.svg')} alt="Bloxwap" width={28} height={28} />
         <span className="brand-product">Agent CLI</span>

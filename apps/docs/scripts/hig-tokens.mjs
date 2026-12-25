@@ -71,7 +71,7 @@ function parseJsonc(source) {
 }
 
 const bunLock = parseJsonc(await readFile(new URL('bun.lock', root), 'utf8'));
-/** npm workspaces install a package in apps/docs/node_modules or hoist it to the root. */
+/** Workspaces install a package in apps/docs/node_modules or hoist it to the root. */
 async function installedManifest(name) {
   for (const base of [docs, root]) {
     try { return JSON.parse(await readFile(new URL(`node_modules/${name}/package.json`, base), 'utf8')); } catch { /* try the next location */ }

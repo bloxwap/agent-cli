@@ -80,7 +80,12 @@ function optimizeOpaquePng(png: Buffer): Buffer {
   }
   if (!ihdrValid || !width || !height || !idatParts.length) return png;
 
-  const inflated = inflateSync(Buffer.concat(idatParts));
+  let inflated: Buffer;
+  try {
+    inflated = inflateSync(Buffer.concat(idatParts));
+  } catch {
+    return png;
+  }
   const rgbaStride = width * 4;
   if (inflated.length !== height * (1 + rgbaStride)) return png;
 
@@ -215,7 +220,7 @@ function clamp(text: string, max: number) {
 export async function renderSocialCard(options: {
   title: string;
   description: string;
-  category: string;
+  category?: string;
   home?: boolean;
 }): Promise<Response> {
   const [bold, black, image] = await assets;
@@ -251,7 +256,7 @@ export async function renderSocialCard(options: {
           justifyContent: 'center',
         }}
       >
-        {!options.home && (
+        {!options.home && options.category && (
           <div style={{ color: accent, fontSize: 23, fontWeight: 700, letterSpacing: 2, marginBottom: 18 }}>
             {options.category.toUpperCase()}
           </div>

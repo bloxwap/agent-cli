@@ -6,7 +6,6 @@ test('settlement requires Relay success plus attributed ledger evidence', () => 
   const deposit = {
     quote: quoteFixture,
     state: 'awaiting_funds',
-    baseline: '2',
     id: 'one',
     network: 'testnet',
     recipient: 'master',

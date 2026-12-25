@@ -102,7 +102,6 @@ function makeDeposit(overrides: Partial<Deposit> = {}): Deposit {
     quote,
     expiresAt: Date.now() + 60_000,
     state: 'awaiting_funds',
-    baseline: '0',
     createdAt: Date.now() - 10_000,
     completedSteps: [],
     ...overrides,

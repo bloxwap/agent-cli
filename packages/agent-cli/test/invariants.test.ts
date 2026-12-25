@@ -453,7 +453,6 @@ function deposit(extra: Partial<Deposit> = {}): Deposit {
     quote: quoteFixture,
     expiresAt: Date.now() + 60_000,
     state: 'awaiting_funds',
-    baseline: '0',
     createdAt: Date.now(),
     completedSteps: [],
     ...extra,
@@ -514,7 +513,7 @@ test('expired deposits and reduce-only actions do not block trading forever', as
     await expect(
       placeOrder(config, orderInput(), services),
     ).resolves.toBeTruthy();
-    const sample = deposit({ baseline: '2' });
+    const sample = deposit();
     expect(advanceDeposit(sample, 'success', { ledgerCredit: '1' })).toBe(
       'settled',
     );

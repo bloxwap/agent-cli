@@ -81,7 +81,6 @@ test('signature steps are ordered, typed and resumable without replaying complet
     quote,
     expiresAt: Date.now() + 10000,
     state: 'awaiting_funds',
-    baseline: '0',
     createdAt: Date.now(),
     completedSteps: [],
   };

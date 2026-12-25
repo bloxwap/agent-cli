@@ -213,7 +213,6 @@ test('deposit selection scopes identical request IDs to their account and networ
     quote: structuredClone(quoteFixture),
     expiresAt: Date.now() + 60000,
     createdAt: Date.now(),
-    baseline: '0',
     state: 'pending',
     completedSteps: [],
   };

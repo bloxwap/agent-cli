@@ -74,8 +74,8 @@ export async function eoaSigner(config: Config): Promise<Signer> {
       'CONFIG_INVALID',
       'EOA key does not match agentAddress; use rotate to change agents',
     );
-  // Expose only the guarded method. Spreading the viem account also exposes its
-  // raw signing methods, which callers can use to skip the domain check and audit.
+  // Expose only the guarded method so callers cannot bypass the domain check
+  // and signature audit by invoking raw account methods directly.
   return {
     address: account.address,
     signTypedData: async (data) => {

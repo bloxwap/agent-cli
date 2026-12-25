@@ -1,4 +1,4 @@
-import { wordlist } from '@scure/bip39/wordlists/english.js';
+import { BIP39_ENGLISH_WORDS } from './bip39-english.js';
 import { AgentCliError } from '../errors/index.js';
 
 const HEX64_RE =
@@ -9,7 +9,7 @@ const SECRET_KEY_RE = /private.?key|seed.?phrase|mnemonic/i;
 
 let words: Set<string> | null = null;
 function getWords() {
-  return (words ??= new Set(wordlist));
+  return (words ??= new Set(BIP39_ENGLISH_WORDS.split(' ')));
 }
 
 export function resemblesSecret(value: string) {

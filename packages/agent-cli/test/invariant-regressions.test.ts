@@ -80,7 +80,6 @@ const deposit = (extra: Partial<Deposit> = {}): Deposit => ({
   quote: quoteFixture,
   expiresAt: Date.now() + 60000,
   state: 'awaiting_funds',
-  baseline: '0',
   createdAt: Date.now() - 1000,
   completedSteps: [],
   ...extra,

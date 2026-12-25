@@ -75,45 +75,60 @@ globalThis.fetch = async (url, init) => {
   return originalFetch(url, init);
 };
 
+function dispatchSocketMessage(socket, frame) {
+  if (typeof socket.emit === 'function') {
+    socket.emit('message', frame, false);
+  } else if (typeof socket.dispatchEvent === 'function') {
+    socket.dispatchEvent(new MessageEvent('message', { data: frame }));
+  }
+}
+
+function wrapWebSocketClass(OriginalWebSocket) {
+  return class HarnessWebSocket extends OriginalWebSocket {
+    constructor(url, protocols, options) {
+      const hostname = hyperliquidHostname(url);
+      if (isMainnetHarnessHost(hostname))
+        throw new Error('Mainnet requests are forbidden in the CI test harness');
+      if (options !== undefined) super(url, protocols, options);
+      else if (protocols !== undefined) super(url, protocols);
+      else super(url);
+      if (isHyperliquidTestnetWs(url)) {
+        registerOrderSocket(this);
+        const send = this.send.bind(this);
+        this.send = (data, ...rest) => {
+          const intercepted = inspectWebsocketPayload(data);
+          if (intercepted === 'pass') return send(data, ...rest);
+          let id;
+          try {
+            id = JSON.parse(String(data)).id;
+          } catch {
+            id = undefined;
+          }
+          emitOrderUpdates(intercepted.updates);
+          queueMicrotask(() => {
+            if (this.readyState === 1)
+              dispatchSocketMessage(
+                this,
+                JSON.stringify(websocketPostResponse(id, intercepted.response)),
+              );
+          });
+        };
+      }
+    }
+  };
+}
+
+if (typeof globalThis.WebSocket === 'function') {
+  globalThis.WebSocket = wrapWebSocketClass(globalThis.WebSocket);
+}
+
 const require = createRequire(import.meta.url);
 try {
   const wsPath = require.resolve('ws');
   const OriginalWebSocket = require(wsPath);
-  function HarnessWebSocket(url, protocols, options) {
-    const hostname = hyperliquidHostname(url);
-    if (isMainnetHarnessHost(hostname))
-      throw new Error('Mainnet requests are forbidden in the CI test harness');
-    const socket = new OriginalWebSocket(url, protocols, options);
-    if (isHyperliquidTestnetWs(url)) {
-      registerOrderSocket(socket);
-      const send = socket.send.bind(socket);
-      socket.send = (data, ...rest) => {
-        const intercepted = inspectWebsocketPayload(data);
-        if (intercepted === 'pass') return send(data, ...rest);
-        let id;
-        try {
-          id = JSON.parse(String(data)).id;
-        } catch {
-          id = undefined;
-        }
-        emitOrderUpdates(intercepted.updates);
-        queueMicrotask(() => {
-          if (socket.readyState === 1)
-            socket.emit(
-              'message',
-              JSON.stringify(websocketPostResponse(id, intercepted.response)),
-              false,
-            );
-        });
-      };
-    }
-    return socket;
-  }
-  Object.setPrototypeOf(HarnessWebSocket, OriginalWebSocket);
-  Object.assign(HarnessWebSocket, OriginalWebSocket);
-  HarnessWebSocket.WebSocket = HarnessWebSocket;
-  HarnessWebSocket.prototype = OriginalWebSocket.prototype;
-  require.cache[wsPath].exports = HarnessWebSocket;
+  const WrappedWs = wrapWebSocketClass(OriginalWebSocket);
+  WrappedWs.WebSocket = WrappedWs;
+  require.cache[wsPath].exports = WrappedWs;
 } catch {
-  // The HTTP preload still blocks order endpoints if `ws` cannot be patched.
+  // Native globalThis.WebSocket is already patched; optional `ws` may not be installed.
 }

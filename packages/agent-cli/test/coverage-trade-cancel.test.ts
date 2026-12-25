@@ -204,7 +204,6 @@ describe('fund command coverage', () => {
           quote: quoteFixture,
           expiresAt: Date.now() + 60_000,
           state: 'awaiting_funds',
-          baseline: '0',
           createdAt: Date.now(),
           completedSteps: [],
         },

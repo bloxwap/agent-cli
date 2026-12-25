@@ -615,7 +615,6 @@ describe('Security Fix 4 & 5: Relay EIP-712 payload validation, signer recovery,
       quote,
       expiresAt: Date.now() + 60_000,
       state: 'awaiting_funds',
-      baseline: '0',
       createdAt: Date.now(),
       completedSteps: [],
     };

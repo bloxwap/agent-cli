@@ -26,7 +26,6 @@ export interface Deposit {
   quote: RelayQuote;
   expiresAt: number;
   state: DepositState;
-  baseline?: string;
   createdAt: number;
   completedSteps: string[];
   ledgerHash?: string;
@@ -47,7 +46,6 @@ const depositSchema = z
     quote: quoteSchema,
     expiresAt: z.number().int().nonnegative(),
     state: z.enum(depositStates),
-    baseline: z.string().regex(/^-?\d+(\.\d{1,18})?$/).optional(),
     createdAt: z.number().int().nonnegative(),
     completedSteps: z.array(z.string()),
     ledgerHash: z.string().optional(),

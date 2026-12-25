@@ -12,6 +12,6 @@ export default withMDX({
   basePath: process.env.NEXT_PUBLIC_BASE_PATH ?? '',
   images: { unoptimized: true },
   reactStrictMode: true,
-  // Resolve dependencies from the npm workspace root.
+  // Resolve dependencies from the workspace root.
   turbopack: { root: new URL('../..', import.meta.url).pathname },
 });

@@ -674,7 +674,6 @@ describe('commands/deposit.ts', () => {
       quote,
       expiresAt: Date.now() + 60_000,
       state: 'awaiting_funds',
-      baseline: '0',
       createdAt: Date.now(),
       completedSteps: [],
     });
@@ -1297,8 +1296,7 @@ describe('commands/read.ts', () => {
         quote: quoteFixture,
         expiresAt: 2_000_000_000_000,
         state: 'settled',
-        baseline: '0',
-        createdAt: 1,
+          createdAt: 1,
         completedSteps: [],
       };
       await writeDeposits([settledDeposit]);
