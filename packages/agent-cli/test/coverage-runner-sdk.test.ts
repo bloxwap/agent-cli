@@ -187,19 +187,22 @@ describe('runner/subscriptions sdkBackend and startSubscriptions coverage', () =
       dir,
     );
     const emitted: unknown[] = [];
-    const subs = await startSubscriptions(runner, async (type, data) => {
-      emitted.push({ type, data });
-    });
-    expect(subs.state).toBe('connecting');
-    expect(sdkMocks.subscribeCalls.map((c) => c.type)).toEqual([
-      'userEvents',
-      'userFills',
-      'orderUpdates',
-      'clearinghouseState',
-      'allMids',
-      'l2Book',
-    ]);
-    await runner.shutdown();
+    try {
+      const subs = await startSubscriptions(runner, async (type, data) => {
+        emitted.push({ type, data });
+      });
+      expect(subs.state).toBe('connecting');
+      expect(sdkMocks.subscribeCalls.map((c) => c.type)).toEqual([
+        'userEvents',
+        'userFills',
+        'orderUpdates',
+        'clearinghouseState',
+        'allMids',
+        'l2Book',
+      ]);
+    } finally {
+      await runner.shutdown();
+    }
     expect(sdkMocks.close).toHaveBeenCalledTimes(1);
   });
 });

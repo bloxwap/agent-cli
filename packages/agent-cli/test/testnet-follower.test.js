@@ -39,7 +39,7 @@ test.concurrent('stopping drains trailing stdout through close and is idempotent
 
 test.concurrent('a child already terminated by signal rejects promptly rather than waiting for another exit', async () => {
   const follower = start(
-    `console.log(JSON.stringify({ready:true})); process.kill(process.pid, 'SIGKILL');`,
+    `import('node:fs').then(({ writeSync }) => { writeSync(1, JSON.stringify({ready:true}) + '\\n'); process.kill(process.pid, 'SIGKILL'); });`,
   );
   try {
     await ready(follower);

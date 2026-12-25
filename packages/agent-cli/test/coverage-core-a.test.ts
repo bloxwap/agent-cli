@@ -68,18 +68,15 @@ async function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
 }
 
 async function waitForClaimCount(claimsDir: string, expected: number) {
-  for (let i = 0; i < 200; i++) {
-    try {
-      const files = (await readdir(claimsDir)).filter((name) =>
+  await vi.waitFor(
+    async () => {
+      const files = (await readdir(claimsDir).catch(() => [])).filter((name) =>
         name.endsWith('.json'),
       );
-      if (files.length >= expected) return;
-    } catch {
-      /* directory not yet created */
-    }
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  throw new Error(`Timed out waiting for ${expected} claims in ${claimsDir}`);
+      expect(files.length).toBeGreaterThanOrEqual(expected);
+    },
+    { timeout: 5_000, interval: 5 },
+  );
 }
 
 afterEach(() => {

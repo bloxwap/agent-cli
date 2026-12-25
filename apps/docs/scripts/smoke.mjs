@@ -14,37 +14,60 @@ const shots = process.env.SCREENSHOTS;
 const prefix = process.env.SCREENSHOT_PREFIX ?? 'after';
 
 const server = spawn(process.execPath, [join(docs, 'scripts/preview.mjs')], { env: { ...process.env, PORT: String(requestedPort) }, stdio: ['ignore', 'pipe', 'inherit'] });
-const port = await new Promise((resolve, reject) => {
-  let stdout = '';
-  const onData = (chunk) => {
-    stdout += String(chunk);
-    const match = stdout.match(/Static docs preview → http:\/\/localhost:(\d+)/);
-    if (match) {
+let browser;
+const stopServer = async () => {
+  if (server.exitCode !== null || server.killed) return;
+  const exited = new Promise((resolve) => server.once('exit', resolve));
+  server.kill();
+  await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 2_000))]);
+};
+let port;
+try {
+  port = await new Promise((resolve, reject) => {
+    let stdout = '';
+    const timer = setTimeout(() => {
       cleanup();
-      resolve(Number(match[1]));
-    }
-  };
-  const onExit = (code) => {
-    cleanup();
-    reject(new Error(`Preview exited with ${code}`));
-  };
-  const onError = (error) => {
-    cleanup();
-    reject(error);
-  };
-  const cleanup = () => {
-    server.stdout.off('data', onData);
-    server.off('exit', onExit);
-    server.off('error', onError);
-  };
-  server.stdout.on('data', onData);
-  server.once('exit', onExit);
-  server.once('error', onError);
-});
+      reject(new Error('Preview server timed out starting'));
+    }, 30_000);
+    const onData = (chunk) => {
+      stdout += String(chunk);
+      const match = stdout.match(/Static docs preview → http:\/\/localhost:(\d+)/);
+      if (match) {
+        cleanup();
+        resolve(Number(match[1]));
+      }
+    };
+    const onExit = (code) => {
+      cleanup();
+      reject(new Error(`Preview exited with ${code}`));
+    };
+    const onError = (error) => {
+      cleanup();
+      reject(error);
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      server.stdout.off('data', onData);
+      server.off('exit', onExit);
+      server.off('error', onError);
+    };
+    server.stdout.on('data', onData);
+    server.once('exit', onExit);
+    server.once('error', onError);
+  });
+} catch (error) {
+  await stopServer();
+  throw error;
+}
 const origin = `http://127.0.0.1:${port}`;
 const url = (path) => `${origin}${basePath}${path}`;
 
-const browser = await chromium.launch();
+try {
+  browser = await chromium.launch();
+} catch (error) {
+  await stopServer();
+  throw error;
+}
 function createChecks() {
   const list = [];
   async function check(name, run) {
@@ -78,14 +101,17 @@ async function denyClipboard(page) {
 }
 async function openSearch(page) {
   const dialog = page.getByRole('dialog');
+  if (await dialog.isVisible()) return dialog;
   const deadline = Date.now() + 10_000;
+  let waitMs = 2_500;
   while (Date.now() < deadline) {
     await page.keyboard.press('Control+k');
     try {
-      await dialog.waitFor({ state: 'visible', timeout: 500 });
+      await dialog.waitFor({ state: 'visible', timeout: Math.min(waitMs, Math.max(250, deadline - Date.now())) });
       return dialog;
     } catch {
       if (await dialog.isVisible()) return dialog;
+      waitMs = 1_500;
     }
   }
   await dialog.waitFor({ state: 'visible' });
@@ -147,6 +173,7 @@ async function runDesktop() {
         const box = await skip.boundingBox();
         assert.ok(box && box.y >= 0, `${path}: focused skip link is visible`);
         await page.keyboard.press('Enter');
+        await page.waitForFunction(() => document.activeElement?.id === 'main-content', null, { timeout: 5000 });
         assert.equal(await page.evaluate(() => document.activeElement?.id), 'main-content', path);
       }
     });
@@ -362,6 +389,7 @@ async function runMobile() {
       await capture(phone, 'quickstart-320');
     });
     await check('320 px clipboard failures show visible help without moving copy targets', async () => {
+      await phone.setViewportSize({ width: 320, height: 740 });
       await phone.goto(url('/'));
       await denyClipboard(phone);
       for (const name of ['Copy workflow commands', /copy install command/i]) {
@@ -459,7 +487,7 @@ try {
   ]);
   results = [...desktopResults, ...mobileResults, ...reducedResults, ...forcedResults];
 } finally {
-  await browser.close();
-  server.kill();
+  await browser?.close();
+  await stopServer();
 }
 console.log(results.join('\n'));

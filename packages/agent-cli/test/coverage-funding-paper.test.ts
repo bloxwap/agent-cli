@@ -1687,9 +1687,10 @@ describe('paper/engine coverage', () => {
       await engine.flush();
 
       // Unordered bids & asks in buildSide + invalid delta price -> caught by enqueue -> emits 'error'
+      const tUnordered = Math.max(Date.now(), t0 + 2);
       fb.push('l2Book', 'BTC', {
         coin: 'BTC',
-        time: Date.now(),
+        time: tUnordered,
         levels: [
           [
             { px: '98', sz: '1' },
@@ -1700,7 +1701,7 @@ describe('paper/engine coverage', () => {
       });
       fb.push('l2Book', 'BTC', {
         coin: 'BTC',
-        time: Date.now(),
+        time: tUnordered + 1,
         levels: [
           [],
           [
@@ -1977,140 +1978,148 @@ describe('paper/engine coverage', () => {
   test('covers setInterval periodic tick, stop() queue/flushPendingMarket catch paths, and stateFingerprint non-ENOENT error', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'bloxwap-eng-timers-'));
     try {
-      // 1. Periodic setInterval tick with fake timers
-      vi.useFakeTimers();
-      const runner1 = new Runner(
-        migrate({ mode: 'paper', allowedMarkets: ['BTC'] }),
-        join(dir, 'r1'),
-      );
-      const store1 = new PaperStore(join(dir, 'p1'));
-      await store1.reset(10_000);
-      const fb1 = createFakeBackend();
-      let ticks = 0;
-      const engine1 = new PaperEngine(
-        runner1,
-        store1,
-        fb1.backend,
-        async (type) => {
-          if (type === 'runner_state') ticks++;
-        },
-        {
-          book: async () => ({ bids: [], asks: [] }),
-          marks: async () => ({ BTC: '100' }),
-          fundingRates: async () => ({ BTC: '0' }),
-          mids: async () => ({ BTC: '100' }),
-          coinOfAsset: async () => 'BTC',
-          maxLeverageOf: async () => 40,
-        },
-      );
-      await engine1.start();
-      await vi.advanceTimersByTimeAsync(30_000);
-      await engine1.flush();
-      expect(ticks).toBeGreaterThanOrEqual(2);
-      await runner1.shutdown();
-      vi.useRealTimers();
-
-      // 2. stop() catching rejected queue (emit throws) AND rejected flushPendingMarket (corrupt state.json)
-      const runner2 = new Runner(
-        migrate({ mode: 'paper', allowedMarkets: ['BTC'] }),
-        join(dir, 'r2'),
-      );
-      const store2 = new PaperStore(join(dir, 'p2'));
-      await store2.reset(10_000);
-      const fb2 = createFakeBackend();
-      let failEmit = false;
-      const engine2 = new PaperEngine(
-        runner2,
-        store2,
-        fb2.backend,
-        async (type) => {
-          if (failEmit && type === 'error') throw new Error('emit-failed');
-        },
-        {
-          book: async () => ({ bids: [], asks: [] }),
-          marks: async () => ({ BTC: '100' }),
-          fundingRates: async () => ({ BTC: '0' }),
-          mids: async () => ({ BTC: '100' }),
-          coinOfAsset: async () => 'BTC',
-          maxLeverageOf: async () => 40,
-        },
-        0,
-        60_000, // keep pendingMarket buffered until stop()
-      );
-      await engine2.start();
-      await engine2.flush();
-      // Schedule a pendingMarket entry
-      let resolveScheduled!: () => void;
-      const scheduled = new Promise<void>((r) => (resolveScheduled = r));
-      const origSetTimeout = globalThis.setTimeout;
-      const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
-        fn: (...args: unknown[]) => void,
-        ms?: number,
-        ...args: unknown[]
-      ) => {
-        if (ms === 60_000) resolveScheduled();
-        return origSetTimeout(fn, ms, ...args);
-      }) as typeof globalThis.setTimeout);
+      const runnersToStop: Runner[] = [];
       try {
+        // 1. Periodic setInterval tick with fake timers
+        vi.useFakeTimers();
+        const runner1 = new Runner(
+          migrate({ mode: 'paper', allowedMarkets: ['BTC'] }),
+          join(dir, 'r1'),
+        );
+        runnersToStop.push(runner1);
+        const store1 = new PaperStore(join(dir, 'p1'));
+        await store1.reset(10_000);
+        const fb1 = createFakeBackend();
+        let ticks = 0;
+        const engine1 = new PaperEngine(
+          runner1,
+          store1,
+          fb1.backend,
+          async (type) => {
+            if (type === 'runner_state') ticks++;
+          },
+          {
+            book: async () => ({ bids: [], asks: [] }),
+            marks: async () => ({ BTC: '100' }),
+            fundingRates: async () => ({ BTC: '0' }),
+            mids: async () => ({ BTC: '100' }),
+            coinOfAsset: async () => 'BTC',
+            maxLeverageOf: async () => 40,
+          },
+        );
+        await engine1.start();
+        await vi.advanceTimersByTimeAsync(30_000);
+        await engine1.flush();
+        expect(ticks).toBeGreaterThanOrEqual(2);
+        await runner1.shutdown();
+        vi.useRealTimers();
+
+        // 2. stop() catching rejected queue (emit throws) AND rejected flushPendingMarket (corrupt state.json)
+        const runner2 = new Runner(
+          migrate({ mode: 'paper', allowedMarkets: ['BTC'] }),
+          join(dir, 'r2'),
+        );
+        runnersToStop.push(runner2);
+        const store2 = new PaperStore(join(dir, 'p2'));
+        await store2.reset(10_000);
+        const fb2 = createFakeBackend();
+        let failEmit = false;
+        const engine2 = new PaperEngine(
+          runner2,
+          store2,
+          fb2.backend,
+          async (type) => {
+            if (failEmit && type === 'error') throw new Error('emit-failed');
+          },
+          {
+            book: async () => ({ bids: [], asks: [] }),
+            marks: async () => ({ BTC: '100' }),
+            fundingRates: async () => ({ BTC: '0' }),
+            mids: async () => ({ BTC: '100' }),
+            coinOfAsset: async () => 'BTC',
+            maxLeverageOf: async () => 40,
+          },
+          0,
+          60_000, // keep pendingMarket buffered until stop()
+        );
+        await engine2.start();
+        await engine2.flush();
+        // Schedule a pendingMarket entry
+        let resolveScheduled!: () => void;
+        const scheduled = new Promise<void>((r) => (resolveScheduled = r));
+        const origSetTimeout = globalThis.setTimeout;
+        const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+          fn: (...args: unknown[]) => void,
+          ms?: number,
+          ...args: unknown[]
+        ) => {
+          if (ms === 60_000) resolveScheduled();
+          return origSetTimeout(fn, ms, ...args);
+        }) as typeof globalThis.setTimeout);
+        try {
+          fb2.push('l2Book', 'BTC', {
+            coin: 'BTC',
+            time: Date.now(),
+            levels: [[], []],
+          });
+          await scheduled;
+        } finally {
+          timeoutSpy.mockRestore();
+        }
+        // Corrupt state.json so flushPendingMarket() fails during stop()
+        await writeFile(store2.statePath, '{corrupt');
+        // Also push an invalid book while emit('error') rejects so this.queue rejects during stop()
+        failEmit = true;
         fb2.push('l2Book', 'BTC', {
+          coin: 'BTC',
+          time: Date.now(),
+          levels: [[{ px: '0', sz: '1' }], []],
+        });
+        await runner2.shutdown();
+
+        // 3. stateFingerprint non-ENOENT error (ENOTDIR via file replacing store dir)
+        const errs: unknown[] = [];
+        const runner4 = new Runner(
+          migrate({ mode: 'paper', allowedMarkets: ['BTC'] }),
+          join(dir, 'r4'),
+        );
+        runnersToStop.push(runner4);
+        const p4Dir = join(dir, 'p4');
+        const store4 = new PaperStore(p4Dir);
+        await store4.reset(10_000);
+        const fb4 = createFakeBackend();
+        const engine4 = new PaperEngine(
+          runner4,
+          store4,
+          fb4.backend,
+          async (type, data) => {
+            if (type === 'error') errs.push(data);
+          },
+          {
+            book: async () => ({ bids: [], asks: [] }),
+            marks: async () => ({ BTC: '100' }),
+            fundingRates: async () => ({ BTC: '0' }),
+            mids: async () => ({ BTC: '100' }),
+            coinOfAsset: async () => 'BTC',
+            maxLeverageOf: async () => 40,
+          },
+        );
+        await engine4.start();
+        await engine4.flush();
+        // Replace p4 directory with a regular file -> stat(p4/state.json) throws ENOTDIR!
+        await rm(p4Dir, { recursive: true, force: true });
+        await writeFile(p4Dir, 'blocking-file');
+        fb4.push('l2Book', 'BTC', {
           coin: 'BTC',
           time: Date.now(),
           levels: [[], []],
         });
-        await scheduled;
+        await engine4.flush();
+        expect(errs.length).toBeGreaterThanOrEqual(1);
+        await runner4.shutdown();
       } finally {
-        timeoutSpy.mockRestore();
+        for (const r of runnersToStop) await r.shutdown().catch(() => {});
       }
-      // Corrupt state.json so flushPendingMarket() fails during stop()
-      await writeFile(store2.statePath, '{corrupt');
-      // Also push an invalid book while emit('error') rejects so this.queue rejects during stop()
-      failEmit = true;
-      fb2.push('l2Book', 'BTC', {
-        coin: 'BTC',
-        time: Date.now(),
-        levels: [[{ px: '0', sz: '1' }], []],
-      });
-      await runner2.shutdown();
-
-      // 3. stateFingerprint non-ENOENT error (ENOTDIR via file replacing store dir)
-      const errs: unknown[] = [];
-      const runner4 = new Runner(
-        migrate({ mode: 'paper', allowedMarkets: ['BTC'] }),
-        join(dir, 'r4'),
-      );
-      const p4Dir = join(dir, 'p4');
-      const store4 = new PaperStore(p4Dir);
-      await store4.reset(10_000);
-      const fb4 = createFakeBackend();
-      const engine4 = new PaperEngine(
-        runner4,
-        store4,
-        fb4.backend,
-        async (type, data) => {
-          if (type === 'error') errs.push(data);
-        },
-        {
-          book: async () => ({ bids: [], asks: [] }),
-          marks: async () => ({ BTC: '100' }),
-          fundingRates: async () => ({ BTC: '0' }),
-          mids: async () => ({ BTC: '100' }),
-          coinOfAsset: async () => 'BTC',
-          maxLeverageOf: async () => 40,
-        },
-      );
-      await engine4.start();
-      await engine4.flush();
-      // Replace p4 directory with a regular file -> stat(p4/state.json) throws ENOTDIR!
-      await rm(p4Dir, { recursive: true, force: true });
-      await writeFile(p4Dir, 'blocking-file');
-      fb4.push('l2Book', 'BTC', {
-        coin: 'BTC',
-        time: Date.now(),
-        levels: [[], []],
-      });
-      await engine4.flush();
-      expect(errs.length).toBeGreaterThanOrEqual(1);
-      await runner4.shutdown();
     } finally {
       vi.useRealTimers();
       await rm(dir, { recursive: true, force: true });

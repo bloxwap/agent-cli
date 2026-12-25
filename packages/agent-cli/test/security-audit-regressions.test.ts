@@ -668,23 +668,24 @@ describe('Security Fix 4 & 5: Relay EIP-712 payload validation, signer recovery,
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ internal: 'secret' }));
     });
-    await new Promise<void>((res) => targetServer.listen(0, '127.0.0.1', res));
-    const targetAddr = targetServer.address() as { port: number };
-
-    let redirectHits = 0;
-    const redirectServer = createHttpServer((_req, res) => {
-      redirectHits++;
-      res.writeHead(307, {
-        Location: `http://127.0.0.1:${targetAddr.port}/internal`,
-      });
-      res.end();
-    });
-    await new Promise<void>((res) =>
-      redirectServer.listen(0, '127.0.0.1', res),
-    );
-    const redirectAddr = redirectServer.address() as { port: number };
-
+    let redirectServer: ReturnType<typeof createHttpServer> | undefined;
     try {
+      await new Promise<void>((res) => targetServer.listen(0, '127.0.0.1', res));
+      const targetAddr = targetServer.address() as { port: number };
+
+      let redirectHits = 0;
+      redirectServer = createHttpServer((_req, res) => {
+        redirectHits++;
+        res.writeHead(307, {
+          Location: `http://127.0.0.1:${targetAddr.port}/internal`,
+        });
+        res.end();
+      });
+      await new Promise<void>((res) =>
+        redirectServer!.listen(0, '127.0.0.1', res),
+      );
+      const redirectAddr = redirectServer.address() as { port: number };
+
       await expect(
         jsonRequest(
           `http://127.0.0.1:${redirectAddr.port}/execute`,
@@ -708,8 +709,14 @@ describe('Security Fix 4 & 5: Relay EIP-712 payload validation, signer recovery,
         ),
       ).rejects.toMatchObject({ code: 'POLICY_REJECTED' });
     } finally {
-      await new Promise<void>((res) => redirectServer.close(() => res()));
-      await new Promise<void>((res) => targetServer.close(() => res()));
+      if (redirectServer?.listening) {
+        redirectServer.closeAllConnections?.();
+        await new Promise<void>((res) => redirectServer!.close(() => res()));
+      }
+      if (targetServer.listening) {
+        targetServer.closeAllConnections?.();
+        await new Promise<void>((res) => targetServer.close(() => res()));
+      }
     }
   });
 });

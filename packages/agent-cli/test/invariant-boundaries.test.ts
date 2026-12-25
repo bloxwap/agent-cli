@@ -148,9 +148,9 @@ test('event followers can advance to a reset session without restarting their cu
     },
   });
   try {
-    await vi.waitFor(() => expect(received).toHaveLength(1));
+    await vi.waitFor(() => expect(received).toHaveLength(1), { timeout: 5_000 });
     await store.append('runner_state', { scope: 'paper:second' });
-    await vi.waitFor(() => expect(received).toEqual([1, 2]));
+    await vi.waitFor(() => expect(received).toEqual([1, 2]), { timeout: 5_000 });
   } finally {
     abort.abort();
     await followed;

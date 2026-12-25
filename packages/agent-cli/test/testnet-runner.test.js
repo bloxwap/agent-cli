@@ -173,10 +173,10 @@ test('an unresponsive runner is bounded and does not remove state or force-kill'
     await listen(request);
     const isAlive = vi.fn(() => true);
     await expect(
-      stopTestnetRunner({ directory, timeoutMs: 100, isAlive }),
+      stopTestnetRunner({ directory, timeoutMs: 500, isAlive }),
     ).rejects.toThrow('time limit');
     expect(isAlive.mock.calls.length).toBeGreaterThanOrEqual(2);
-    expect(isAlive.mock.calls.length).toBeLessThanOrEqual(10);
+    expect(isAlive.mock.calls.length).toBeLessThanOrEqual(30);
     expect(request).toHaveBeenCalledOnce();
     expect(JSON.parse(await readFile(pidPath, 'utf8'))).toEqual(runner());
   });

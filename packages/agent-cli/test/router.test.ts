@@ -1,6 +1,6 @@
-import { expect, test } from 'vitest';
+import { afterAll, expect, test } from 'vitest';
 import { z } from 'zod';
-import { dispatch, register } from '../src/core/router.js';
+import { commands, dispatch, register } from '../src/core/router.js';
 register('echo', {
   description: 'test',
   schema: z.object({ value: z.string() }),
@@ -12,6 +12,10 @@ register('crash', {
   execute: async () => {
     throw new Error('unexpected');
   },
+});
+afterAll(() => {
+  commands.delete('echo');
+  commands.delete('crash');
 });
 test('flags and stdin give one success envelope', async () => {
   expect((await dispatch(['echo', '--value', 'hello'])).body).toEqual({
@@ -38,23 +42,29 @@ test('validation and unexpected failures normalize', async () => {
 });
 test('output schemas expose data fields and the fixed error catalog', async () => {
   const { schemas } = await import('../src/core/router.js');
+  const prevBalance = commands.get('balance');
   register('balance', {
     description: 'balance',
     schema: z.object({}),
     execute: async () => ({}),
   });
-  const schema = schemas('balance');
-  const success = schema.output.oneOf[0] as {
-    properties: Record<string, unknown>;
-  };
-  expect(success.properties.data).toMatchObject({
-    required: [
-      'accountValue',
-      'accountValueUnits',
-      'withdrawable',
-      'marginUsed',
-    ],
-  });
+  try {
+    const schema = schemas('balance');
+    const success = schema.output.oneOf[0] as {
+      properties: Record<string, unknown>;
+    };
+    expect(success.properties.data).toMatchObject({
+      required: [
+        'accountValue',
+        'accountValueUnits',
+        'withdrawable',
+        'marginUsed',
+      ],
+    });
+  } finally {
+    if (prevBalance) commands.set('balance', prevBalance);
+    else commands.delete('balance');
+  }
 });
 test('unknown fields are rejected instead of silently changing trade intent', async () => {
   expect(
