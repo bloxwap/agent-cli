@@ -1,4 +1,4 @@
-import { parseUsdc } from '../funding/amounts.js';
+import { decimalNumber, parseUsdc } from '../funding/amounts.js';
 import { auditFill } from '../core/audit.js';
 import { stat } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
@@ -324,8 +324,14 @@ export async function followEvents(options: {
       }
     }
     if (options.signal?.aborted) break;
+    const interval =
+      typeof options.interval === 'number' &&
+      Number.isFinite(options.interval) &&
+      options.interval > 0
+        ? options.interval
+        : 250;
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(done, options.interval ?? 250);
+      const timer = setTimeout(done, interval);
       function done() {
         clearTimeout(timer);
         options.signal?.removeEventListener('abort', done);
@@ -341,10 +347,17 @@ export const paperEvents = new EventStore(
   true,
 );
 
+const SCIENTIFIC_DECIMAL_RE = /^-?\d+(?:\.\d+)?[eE][+-]?\d+$/;
+
 function normalizeFillAmounts(data: unknown) {
   if (!data || typeof data !== 'object') return data;
   const fill = data as Record<string, unknown>;
   if (typeof fill.fee !== 'string') return fill;
-  const units = parseUsdc(fill.fee, 18) / 10n ** 10n;
+  const rawFee = SCIENTIFIC_DECIMAL_RE.test(fill.fee)
+    ? Number.isFinite(Number(fill.fee))
+      ? decimalNumber(Number(fill.fee))
+      : fill.fee
+    : fill.fee;
+  const units = parseUsdc(rawFee, 18) / 10n ** 10n;
   return { ...fill, feeUnits: units.toString() };
 }

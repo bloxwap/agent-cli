@@ -82,6 +82,7 @@ export function roundSize(size: string, szDecimals: number) {
   if (
     typeof size !== 'string' ||
     !POSITIVE_DECIMAL_RE.test(size) ||
+    !Number.isFinite(Number(size)) ||
     Number(size) <= 0
   )
     throw new AgentCliError('INVALID_SIZE', 'Size must be positive');
@@ -105,6 +106,7 @@ export function roundPrice(price: string, szDecimals: number) {
   if (
     typeof price !== 'string' ||
     !POSITIVE_DECIMAL_RE.test(price) ||
+    !Number.isFinite(Number(price)) ||
     Number(price) <= 0
   )
     throw new AgentCliError('INVALID_PRICE', 'Price must be positive');

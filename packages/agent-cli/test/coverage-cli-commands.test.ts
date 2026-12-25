@@ -177,9 +177,10 @@ describe('manifest.ts', () => {
 });
 
 describe('cli-main.ts', () => {
-  test('fastHelp resolves mode via --paper, --live, configPath, BLOXWAP_STATE_DIR, default homedir, and catch', async () => {
+  test('fastHelp resolves mode via --paper, --live, configPath, BLOXWAP_MODE, default homedir, and catch', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'bloxwap-climain-'));
-    const origStateDir = process.env.BLOXWAP_STATE_DIR;
+    const origMode = process.env.BLOXWAP_MODE;
+    delete process.env.BLOXWAP_MODE;
     try {
       const run = async (argv: string[], stdin = fakeStdin([], true)) => {
         let out = '';
@@ -230,19 +231,21 @@ describe('cli-main.ts', () => {
       const rCfgMissing = await run(['help', '--config', join(dir, 'missing.json')]);
       expect(rCfgMissing.body).toMatchObject({ ok: true, mode: 'live', paper: false });
 
-      // BLOXWAP_STATE_DIR env set
-      process.env.BLOXWAP_STATE_DIR = dir;
-      await writeFile(join(dir, 'config.json'), JSON.stringify({ mode: 'paper' }));
-      const rEnvDir = await run([]);
-      expect(rEnvDir.body).toMatchObject({ ok: true, mode: 'paper', paper: true });
+      // BLOXWAP_MODE env override
+      process.env.BLOXWAP_MODE = 'paper';
+      const rEnvPaper = await run([]);
+      expect(rEnvPaper.body).toMatchObject({ ok: true, mode: 'paper', paper: true });
+      process.env.BLOXWAP_MODE = 'live';
+      const rEnvLive = await run(['--config', paperCfg]);
+      expect(rEnvLive.body).toMatchObject({ ok: true, mode: 'live', paper: false });
 
-      // BLOXWAP_STATE_DIR unset (falls back to homedir)
-      delete process.env.BLOXWAP_STATE_DIR;
+      // BLOXWAP_MODE unset (falls back to homedir)
+      delete process.env.BLOXWAP_MODE;
       const rHomeDir = await run([]);
       expect(rHomeDir.body).toMatchObject({ ok: true });
     } finally {
-      if (origStateDir === undefined) delete process.env.BLOXWAP_STATE_DIR;
-      else process.env.BLOXWAP_STATE_DIR = origStateDir;
+      if (origMode === undefined) delete process.env.BLOXWAP_MODE;
+      else process.env.BLOXWAP_MODE = origMode;
       await rm(dir, { recursive: true, force: true });
     }
   });

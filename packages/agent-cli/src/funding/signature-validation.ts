@@ -37,6 +37,13 @@ const PERMIT2_BATCH_TYPES = new Set(['PermitBatch']);
 const ALLOWED_POST_PATH_RE = /^\/(?:execute(?:\/|$)|authorize(?:\/|$))/;
 const ALLOWED_CHECK_PATH_RE = /^\/intents\/status(?:\/|$)/;
 const FORBIDDEN_TYPE_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+const STANDARD_DOMAIN_FIELDS: readonly { name: string; type: string }[] = [
+  { name: 'name', type: 'string' },
+  { name: 'version', type: 'string' },
+  { name: 'chainId', type: 'uint256' },
+  { name: 'verifyingContract', type: 'address' },
+  { name: 'salt', type: 'bytes32' },
+];
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -207,6 +214,24 @@ export function validateRelaySignaturePayload(
       'POLICY_REJECTED',
       'Funding signature primaryType is missing from types',
     );
+  if (Object.prototype.hasOwnProperty.call(normalizedTypes, 'EIP712Domain')) {
+    const expectedDomain = STANDARD_DOMAIN_FIELDS.filter(
+      (f) => Object.hasOwn(domain, f.name) && domain[f.name] != null,
+    );
+    const actualDomain = normalizedTypes.EIP712Domain;
+    const matches =
+      actualDomain.length === expectedDomain.length &&
+      expectedDomain.every(
+        (exp, i) =>
+          actualDomain[i]?.name === exp.name &&
+          actualDomain[i]?.type === exp.type,
+      );
+    if (!matches)
+      throw new AgentCliError(
+        'POLICY_REJECTED',
+        'Funding signature EIP712Domain does not match domain fields',
+      );
+  }
 
   const domainName =
     typeof domain.name === 'string' ? domain.name.trim().toLowerCase() : '';

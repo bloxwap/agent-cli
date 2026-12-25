@@ -92,6 +92,12 @@ export function evaluateRisk(
     : position + signed;
   const buys = decimal(state.pendingBuySize ?? '0');
   const sells = decimal(state.pendingSellSize ?? '0');
+  if (buys < 0n || sells < 0n)
+    fail(
+      'pendingSize',
+      { pendingBuySize: state.pendingBuySize, pendingSellSize: state.pendingSellSize },
+      'nonnegative',
+    );
   const long = absolute(effective + buys),
     short = absolute(effective - sells);
   const projected = long > short ? long : short;

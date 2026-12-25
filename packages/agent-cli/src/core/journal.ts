@@ -28,10 +28,13 @@ export async function journalTail(
       const buffer = Buffer.allocUnsafe(length);
       await file.read(buffer, 0, length, size - length);
       const terminated = buffer[length - 1] === 10;
-      const end = terminated ? length - 1 : length;
+      let end = terminated ? length - 1 : length;
+      if (terminated)
+        while (end > 0 && (buffer[end - 1] === 10 || buffer[end - 1] === 13))
+          end--;
       const newline = end > 0 ? buffer.lastIndexOf(10, end - 1) : -1;
-      if (newline >= 0 || length === maxLength) {
-        if (newline < 0 && size > length)
+      if ((end > 0 && newline >= 0) || length === maxLength) {
+        if (end > 0 && newline < 0 && size > length)
           throw new AgentCliError(
             'CONFIG_INVALID',
             'Journal record exceeds size limit',
@@ -40,7 +43,8 @@ export async function journalTail(
         return {
           size,
           start: size - length + newline + 1,
-          tail: buffer.subarray(newline + 1, end).toString('utf8'),
+          tail:
+            end === 0 ? '' : buffer.subarray(newline + 1, end).toString('utf8'),
           terminated,
         };
       }

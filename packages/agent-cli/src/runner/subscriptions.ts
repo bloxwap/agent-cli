@@ -81,7 +81,16 @@ export class Subscriptions {
         this.seen = new Set(saved.seen);
         this.lastFill = saved.lastFill;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          if (error instanceof AgentCliError) throw error;
+          if (error instanceof SyntaxError || error instanceof z.ZodError)
+            throw new AgentCliError(
+              'CONFIG_INVALID',
+              'Corrupt subscription cursor state',
+              { path },
+            );
+          throw error;
+        }
       }
       for (const tid of await this.journalTids()) this.seen.add(tid);
       for (const fill of await this.backend.gap(this.lastFill ?? undefined))
@@ -181,7 +190,11 @@ export class Subscriptions {
           this.scope,
         )
       )
-        .map((event) => (event.data as { tid?: unknown }).tid)
+        .map((event) =>
+          event.data && typeof event.data === 'object'
+            ? (event.data as { tid?: unknown }).tid
+            : undefined,
+        )
         .filter((tid): tid is number => typeof tid === 'number');
     } catch (error) {
       throw new AgentCliError(
@@ -252,9 +265,11 @@ export function sdkBackend(config: Config): Backend {
   const subConfig = { transport };
   return {
     subscribe: (type, params, listener) => {
-      const method = RUNNER_SUBSCRIPTIONS[
-        type as keyof typeof RUNNER_SUBSCRIPTIONS
-      ] as unknown as RunnerSubscriptionMethod | undefined;
+      const method = Object.hasOwn(RUNNER_SUBSCRIPTIONS, type)
+        ? (RUNNER_SUBSCRIPTIONS[
+            type as keyof typeof RUNNER_SUBSCRIPTIONS
+          ] as unknown as RunnerSubscriptionMethod)
+        : undefined;
       if (!method)
         throw new AgentCliError(
           'CONFIG_INVALID',
@@ -286,8 +301,19 @@ export function sdkBackend(config: Config): Backend {
         fills.push(...batch);
         if (batch.length < 2000) return fills;
         let last = -Infinity;
-        for (let i = 0; i < batch.length; i++)
-          if (batch[i].time > last) last = batch[i].time;
+        for (let i = 0; i < batch.length; i++) {
+          const item = batch[i];
+          if (
+            !item ||
+            typeof item !== 'object' ||
+            !Number.isSafeInteger(item.time)
+          )
+            throw new AgentCliError(
+              'UPSTREAM_ERROR',
+              'Invalid fill backfill response',
+            );
+          if (item.time > last) last = item.time;
+        }
         if (last <= startTime)
           throw new Error('Fill backfill cannot advance; inspect gap');
         startTime = last;

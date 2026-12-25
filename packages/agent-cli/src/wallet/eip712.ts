@@ -1,11 +1,11 @@
 import { keccak_256 } from '@noble/hashes/sha3.js';
 
-export interface TypedDataField {
+interface TypedDataField {
   readonly name: string;
   readonly type: string;
 }
 
-export type TypedDataTypes = Record<string, readonly TypedDataField[]>;
+type TypedDataTypes = Record<string, readonly TypedDataField[]>;
 
 export interface TypedDataParams {
   domain?: Record<string, unknown>;
@@ -22,11 +22,14 @@ const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 const INTEGER_RE = /^(u?int)(8|16|24|32|40|48|56|64|72|80|88|96|104|112|120|128|136|144|152|160|168|176|184|192|200|208|216|224|232|240|248|256)$/;
 const BYTES_RE = /^bytes([1-9]|[12]\d|3[0-2])?$/;
 const STRUCT_NAME_RE = /^[A-Za-z0-9_$:]+$/;
+const FIELD_NAME_RE = /^[A-Za-z0-9_$]+$/;
 const RESERVED_STRUCT_RE = /^(?:address|bool|string|(?:u?int|bytes)[0-9]*)$/;
 const MAX_STRUCT_DEPTH = 64;
+const MAX_ARRAY_LENGTH = 100_000;
 const TWO_256 = 1n << 256n;
 
 export function bytesToHex(bytes: Uint8Array): `0x${string}` {
+  if (!(bytes instanceof Uint8Array)) throw new Error('Expected Uint8Array');
   let out = '0x';
   for (let i = 0; i < bytes.length; i++) out += HEX_BYTES[bytes[i]];
   return out as `0x${string}`;
@@ -58,7 +61,8 @@ function hexNibble(code: number): number {
 }
 
 export function checksumAddress(address: string): `0x${string}` {
-  if (!ADDRESS_RE.test(address)) throw new Error(`Invalid address: ${address}`);
+  if (typeof address !== 'string' || !ADDRESS_RE.test(address))
+    throw new Error('Invalid address');
   const lower = address.slice(2).toLowerCase();
   const hash = keccak_256(utf8Encoder.encode(lower));
   let out = '0x';
@@ -71,7 +75,11 @@ export function checksumAddress(address: string): `0x${string}` {
 }
 
 export function publicKeyToAddress(uncompressed: Uint8Array): `0x${string}` {
-  if (uncompressed.length !== 65 || uncompressed[0] !== 0x04)
+  if (
+    !(uncompressed instanceof Uint8Array) ||
+    uncompressed.length !== 65 ||
+    uncompressed[0] !== 0x04
+  )
     throw new Error('Expected 65-byte uncompressed public key');
   const digest = keccak_256(uncompressed.subarray(1));
   return checksumAddress(bytesToHex(digest.subarray(12)));
@@ -86,9 +94,14 @@ function isStrictAddress(address: string): boolean {
 
 function stripArraySuffix(type: string): string {
   let end = type.length;
+  let dims = 0;
   while (end > 0 && type[end - 1] === ']') {
     const start = type.lastIndexOf('[', end - 2);
-    if (start === -1 || !/^[0-9]*$/.test(type.slice(start + 1, end - 1))) break;
+    if (start === -1) break;
+    const lenStr = type.slice(start + 1, end - 1);
+    if (!/^(?:[1-9][0-9]*)?$/.test(lenStr)) break;
+    if (++dims > MAX_STRUCT_DEPTH)
+      throw new Error('EIP-712 nesting depth exceeded');
     end = start;
   }
   return type.slice(0, end);
@@ -123,6 +136,16 @@ function validateTypes(types: TypedDataTypes): void {
     if (!Array.isArray(fields))
       throw new Error(`Invalid EIP-712 fields for ${name}`);
     for (const field of fields) {
+      if (
+        !field ||
+        typeof field !== 'object' ||
+        Array.isArray(field) ||
+        typeof field.name !== 'string' ||
+        !FIELD_NAME_RE.test(field.name) ||
+        typeof field.type !== 'string' ||
+        !field.type
+      )
+        throw new Error(`Invalid EIP-712 field in ${name}`);
       const base = stripArraySuffix(field.type);
       if (base === 'int' || base === 'uint')
         throw new Error(`Invalid EIP-712 type: ${field.type}`);
@@ -136,12 +159,15 @@ function collectDependencies(
   primaryType: string,
   types: TypedDataTypes,
   results = new Set<string>(),
+  depth = 0,
 ): Set<string> {
+  if (depth > MAX_STRUCT_DEPTH)
+    throw new Error('EIP-712 nesting depth exceeded');
   const base = stripArraySuffix(primaryType);
   if (results.has(base) || !Object.hasOwn(types, base)) return results;
   results.add(base);
   for (const field of types[base]) {
-    collectDependencies(field.type, types, results);
+    collectDependencies(field.type, types, results, depth + 1);
   }
   return results;
 }
@@ -167,7 +193,8 @@ function parseBigIntValue(value: unknown): bigint {
   }
   if (typeof value === 'string') {
     const trimmed = value.trim();
-    if (/^-?(?:0x[0-9a-fA-F]+|\d+)$/.test(trimmed)) return BigInt(trimmed);
+    if (trimmed.length <= 100 && /^(?:0x[0-9a-fA-F]+|-?\d+)$/.test(trimmed))
+      return BigInt(trimmed);
   }
   throw new Error('Invalid integer value');
 }
@@ -209,6 +236,8 @@ function encodeValue(
   typeHashes: Map<string, Uint8Array>,
   depth: number,
 ): Uint8Array {
+  if (depth > MAX_STRUCT_DEPTH)
+    throw new Error('EIP-712 nesting depth exceeded');
   if (Object.hasOwn(types, type)) {
     if (!value || typeof value !== 'object' || Array.isArray(value))
       throw new Error(`Expected struct object for ${type}`);
@@ -225,6 +254,8 @@ function encodeValue(
     const itemType = type.slice(0, idx);
     const lenStr = type.slice(idx + 1, -1);
     if (!Array.isArray(value)) throw new Error(`Expected array for ${type}`);
+    if (value.length > MAX_ARRAY_LENGTH)
+      throw new Error(`Array length exceeds limit for ${type}`);
     if (lenStr !== '' && value.length !== Number.parseInt(lenStr, 10))
       throw new Error(`Array length mismatch for ${type}`);
     const encoded = new Uint8Array(value.length * 32);
@@ -298,8 +329,11 @@ function hashStruct(
   encoded.set(typeHash, 0);
   for (let i = 0; i < fields.length; i++) {
     const field = fields[i];
+    const fieldValue = Object.hasOwn(data, field.name)
+      ? data[field.name]
+      : undefined;
     encoded.set(
-      encodeValue(field.type, data[field.name], types, typeHashes, depth),
+      encodeValue(field.type, fieldValue, types, typeHashes, depth),
       (i + 1) * 32,
     );
   }
@@ -307,9 +341,19 @@ function hashStruct(
 }
 
 export function hashTypedData(params: TypedDataParams): Uint8Array {
+  if (!params || typeof params !== 'object' || Array.isArray(params))
+    throw new Error('Invalid EIP-712 parameters');
   const domain = params.domain ?? {};
   if (typeof domain !== 'object' || Array.isArray(domain))
     throw new Error('Invalid EIP-712 domain');
+  if (
+    !params.types ||
+    typeof params.types !== 'object' ||
+    Array.isArray(params.types)
+  )
+    throw new Error('Invalid EIP-712 types');
+  if (typeof params.primaryType !== 'string' || !params.primaryType)
+    throw new Error('Invalid EIP-712 primaryType');
   const types: TypedDataTypes = Object.assign(Object.create(null), {
     EIP712Domain: getTypesForDomain(domain),
     ...params.types,
@@ -324,7 +368,11 @@ export function hashTypedData(params: TypedDataParams): Uint8Array {
     payload.set(domainHash, 2);
     return keccak_256(payload);
   }
-  if (!params.message || typeof params.message !== 'object')
+  if (
+    !params.message ||
+    typeof params.message !== 'object' ||
+    Array.isArray(params.message)
+  )
     throw new Error('Invalid EIP-712 message');
   const messageHash = hashStruct(
     params.primaryType,

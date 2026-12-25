@@ -6,7 +6,7 @@ import {
   type TypedDataParams,
 } from './eip712.js';
 
-export interface RecoverTypedDataParams extends TypedDataParams {
+interface RecoverTypedDataParams extends TypedDataParams {
   signature: `0x${string}` | Uint8Array;
 }
 
@@ -19,6 +19,8 @@ function toRecoveryBit(v: number): number {
 export async function recoverViemTypedDataAddress(
   params: RecoverTypedDataParams,
 ): Promise<`0x${string}`> {
+  if (!params || typeof params !== 'object' || Array.isArray(params))
+    throw new Error('Invalid EIP-712 recovery parameters');
   const sigBytes =
     params.signature instanceof Uint8Array
       ? params.signature

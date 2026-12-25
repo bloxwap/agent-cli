@@ -160,7 +160,10 @@ export function positionOf(state: PaperState, coin: string) {
 export function leverageOf(state: PaperState, coin: string) {
   return (
     positionOf(state, coin)?.leverage ??
-    state.leverage[coin] ?? { type: 'cross' as const, value: 1 }
+    (Object.hasOwn(state.leverage, coin) ? state.leverage[coin] : undefined) ?? {
+      type: 'cross' as const,
+      value: 1,
+    }
   );
 }
 const maintenanceRate = (maxLeverage: number) => 1 / (2 * maxLeverage);
@@ -195,7 +198,9 @@ export function accountEquity(
 ) {
   let equity = d(state.balance);
   for (const position of state.positions) {
-    const mark = marks[position.coin];
+    const mark = Object.hasOwn(marks, position.coin)
+      ? marks[position.coin]
+      : undefined;
     if (!mark || d(mark) <= 0n)
       throw new AgentCliError(
         'POLICY_REJECTED',
@@ -535,12 +540,18 @@ export function matchOrders(
     triggeredOids: [],
   };
   if (!state.orders.length) return result;
+  const positiveTick = (value: string | undefined) => {
+    if (value === undefined) return undefined;
+    const units = d(value);
+    if (units <= 0n)
+      throw new AgentCliError('UPSTREAM_ERROR', 'Market tick price must be positive');
+    return units;
+  };
   const parsed: ParsedTick = {
-    bestBid: tick.bestBid !== undefined ? d(tick.bestBid) : undefined,
-    bestAsk: tick.bestAsk !== undefined ? d(tick.bestAsk) : undefined,
-    lastTradePx:
-      tick.lastTradePx !== undefined ? d(tick.lastTradePx) : undefined,
-    markPx: tick.markPx !== undefined ? d(tick.markPx) : undefined,
+    bestBid: positiveTick(tick.bestBid),
+    bestAsk: positiveTick(tick.bestAsk),
+    lastTradePx: positiveTick(tick.lastTradePx),
+    markPx: positiveTick(tick.markPx),
   };
   for (const order of [...state.orders]) {
     if (
@@ -725,8 +736,12 @@ export function accrueFunding(
     );
   const payments: { coin: string; amount: string }[] = [];
   for (const position of state.positions) {
-    const rate = fundingRates[position.coin],
-      mark = marks[position.coin];
+    const rate = Object.hasOwn(fundingRates, position.coin)
+        ? fundingRates[position.coin]
+        : undefined,
+      mark = Object.hasOwn(marks, position.coin)
+        ? marks[position.coin]
+        : undefined;
     if (rate === undefined || !mark)
       throw new AgentCliError(
         'POLICY_REJECTED',

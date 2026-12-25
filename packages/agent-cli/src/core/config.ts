@@ -176,7 +176,7 @@ const removedKeys = [
   'policyVersion',
 ];
 export function migrate(raw: unknown): Config {
-  if (raw && typeof raw === 'object') {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     const next: Record<string, unknown> = { version: 1, ...raw };
     for (const key of removedKeys) delete next[key];
     raw = next;

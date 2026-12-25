@@ -31,6 +31,36 @@ function hasUnexpectedDomainKey(domain: Record<string, unknown>) {
   return false;
 }
 
+const EXPECTED_AGENT_DOMAIN_FIELDS: readonly { name: string; type: string }[] =
+  [
+    { name: 'name', type: 'string' },
+    { name: 'version', type: 'string' },
+    { name: 'chainId', type: 'uint256' },
+    { name: 'verifyingContract', type: 'address' },
+  ];
+
+function hasValidAgentTypes(types: Record<string, unknown>) {
+  const keys = Object.keys(types);
+  for (const key of keys)
+    if (key !== 'Agent' && key !== 'EIP712Domain') return false;
+  if (Object.hasOwn(types, 'EIP712Domain')) {
+    const domainFields = types.EIP712Domain;
+    if (
+      !Array.isArray(domainFields) ||
+      domainFields.length !== EXPECTED_AGENT_DOMAIN_FIELDS.length ||
+      !EXPECTED_AGENT_DOMAIN_FIELDS.every(
+        (exp, i) =>
+          domainFields[i] &&
+          typeof domainFields[i] === 'object' &&
+          (domainFields[i] as { name?: unknown }).name === exp.name &&
+          (domainFields[i] as { type?: unknown }).type === exp.type,
+      )
+    )
+      return false;
+  }
+  return Object.hasOwn(types, 'Agent');
+}
+
 export function assertAgentTypedData(
   data: Parameters<Signer['signTypedData']>[0],
   network: Config['network'],
@@ -57,7 +87,9 @@ export function assertAgentTypedData(
     Array.isArray(message)
   )
     reject();
-  const fields = Object.hasOwn(types, 'Agent') ? types.Agent : undefined;
+  const fields = hasValidAgentTypes(types as Record<string, unknown>)
+    ? types.Agent
+    : undefined;
   const chainId: unknown = domain.chainId;
   const validChainId =
     chainId === 1337 || chainId === 1337n || chainId === '1337';

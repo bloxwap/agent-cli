@@ -335,8 +335,16 @@ export class PaperEngine {
           typeof trade.px === 'string' &&
           typeof trade.time === 'number' &&
           this.fresh(trade.time)
-        )
-          freshTrades.push({ px: trade.px, time: trade.time });
+        ) {
+          let parsedPx: bigint;
+          try {
+            parsedPx = parseUsdc(trade.px, 18);
+          } catch {
+            continue;
+          }
+          if (parsedPx > 0n)
+            freshTrades.push({ px: trade.px, time: trade.time });
+        }
       }
       if (freshTrades.length) await this.match(coin, freshTrades);
       return;
@@ -650,9 +658,11 @@ export function paperBackend(): Backend {
   const config = { transport };
   return {
     subscribe: (type, params, listener) => {
-      const method = PAPER_SUBSCRIPTIONS[
-        type as keyof typeof PAPER_SUBSCRIPTIONS
-      ] as unknown as PaperSubscriptionMethod | undefined;
+      const method = Object.hasOwn(PAPER_SUBSCRIPTIONS, type)
+        ? (PAPER_SUBSCRIPTIONS[
+            type as keyof typeof PAPER_SUBSCRIPTIONS
+          ] as unknown as PaperSubscriptionMethod)
+        : undefined;
       if (!method)
         throw new AgentCliError(
           'CONFIG_INVALID',

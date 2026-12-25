@@ -109,13 +109,15 @@ export async function submitApproval(
       s: '0x' + signature.slice(66, 130),
       v,
     },
-  })) as { status: string; response: unknown };
-  if (response.status !== 'ok') {
+  })) as { status?: unknown; response?: unknown } | null;
+  if (!response || typeof response !== 'object' || response.status !== 'ok') {
     const actionType = String(pending.action.type ?? 'approval');
     const rejection =
-      typeof response.response === 'string'
-        ? response.response
-        : (JSON.stringify(response.response) ?? 'Unknown rejection');
+      response && typeof response === 'object'
+        ? typeof response.response === 'string'
+          ? response.response
+          : (JSON.stringify(response.response) ?? 'Unknown rejection')
+        : 'Unknown rejection';
     const nonceRejected = /nonce/i.test(rejection);
     throw new AgentCliError(
       'UPSTREAM_ERROR',
@@ -163,6 +165,7 @@ export function validateApproval(network: Config['network'], value: Approval) {
   if (
     (type !== 'approveAgent' && type !== 'approveBuilderFee') ||
     !Number.isSafeInteger(nonce) ||
+    (nonce as number) < 0 ||
     hyperliquidChain !== (network === 'mainnet' ? 'Mainnet' : 'Testnet') ||
     signatureChainId !== '0xa4b1'
   )

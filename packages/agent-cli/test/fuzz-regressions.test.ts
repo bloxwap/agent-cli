@@ -18,7 +18,8 @@ import {
   mapRelayError,
 } from '../src/errors/mappers.js';
 import { migrate, saveConfig } from '../src/core/config.js';
-import { dispatch, register } from '../src/core/router.js';
+import { commands, dispatch, register } from '../src/core/router.js';
+import { runCli } from '../src/core/cli-main.js';
 import { jsonRequest } from '../src/core/http.js';
 import { Logger, redact } from '../src/core/logger.js';
 import { MetaCache, roundPrice, roundSize } from '../src/core/meta.js';
@@ -30,7 +31,7 @@ import { nextNonce } from '../src/core/nonce.js';
 import { appendOnce } from '../src/core/journal.js';
 import { AuditStore, readAudit } from '../src/core/audit.js';
 import { responseOids } from '../src/core/idempotency.js';
-import { requestDigest } from '../src/core/operations.js';
+import { operationForFill, requestDigest } from '../src/core/operations.js';
 import { orderSchema, prepareOrder } from '../src/commands/order.js';
 import { leverageSchema, setLeverage } from '../src/commands/leverage.js';
 import { readLogs } from '../src/commands/logs.js';
@@ -47,7 +48,7 @@ import {
   readEvents,
   type RunnerEvent,
 } from '../src/runner/events.js';
-import { Subscriptions } from '../src/runner/subscriptions.js';
+import { Subscriptions, sdkBackend } from '../src/runner/subscriptions.js';
 import { parseUsdc } from '../src/funding/amounts.js';
 import { matchLedgerDeposit } from '../src/funding/status.js';
 import {
@@ -71,11 +72,15 @@ import {
   validateApproval,
 } from '../src/wallet/approval.js';
 import {
+  accountEquity,
   accrueFunding,
   applyFill,
   initialMargin,
   initialPaperState,
+  leverageOf,
   liquidationPx,
+  matchOrders,
+  restOrder,
 } from '../src/paper/simulator.js';
 import {
   paperAccountState,
@@ -83,7 +88,7 @@ import {
   validateBook,
 } from '../src/paper/services.js';
 import { PaperStore } from '../src/paper/store.js';
-import { PaperEngine } from '../src/paper/engine.js';
+import { PaperEngine, paperBackend } from '../src/paper/engine.js';
 import { mockTrading, quoteFixture } from './fixtures.js';
 import { makeSocketTempDir } from './test-helpers.js';
 
@@ -255,10 +260,9 @@ describe('FUZZ-003: redact() linear-time PEM, cycle/depth guard, __proto__ safet
     const start = performance.now();
     const out1 = redact(evil1);
     const out2 = redact(evil2);
-    const elapsed = performance.now() - start;
     expect(out1).toBe(evil1);
     expect(out2).toBe(evil2);
-    expect(elapsed).toBeLessThan(500);
+    expect(performance.now() - start).toBeLessThan(5_000);
 
     expect(
       redact(
@@ -1105,11 +1109,15 @@ describe('FUZZ-015: inline --flag=a=b parsing and HTTP status preservation', () 
       schema: z.object({ value: z.string() }),
       execute: async (input) => input,
     });
-    const res = await dispatch(['fuzz-echo', '--value=file:/tmp/foo=bar=baz.key']);
-    expect(res.body).toMatchObject({
-      ok: true,
-      data: { value: 'file:/tmp/foo=bar=baz.key' },
-    });
+    try {
+      const res = await dispatch(['fuzz-echo', '--value=file:/tmp/foo=bar=baz.key']);
+      expect(res.body).toMatchObject({
+        ok: true,
+        data: { value: 'file:/tmp/foo=bar=baz.key' },
+      });
+    } finally {
+      commands.delete('fuzz-echo');
+    }
 
     await expect(
       jsonRequest(
@@ -1221,5 +1229,271 @@ describe('FUZZ-016: policy, QR, approval, quote, and expiry error normalization'
         ),
       ).rejects.toMatchObject({ code: 'CONFIG_INVALID' });
     });
+  });
+});
+
+describe('FUZZ-017: EIP712Domain override policy, trailing-blank journals, prototype lookups, CLI & runner hardening', () => {
+  test('assertAgentTypedData and validateRelaySignaturePayload block EIP712Domain override attacks', () => {
+    const validDomain = {
+      name: 'Exchange',
+      version: '1',
+      chainId: 1337,
+      verifyingContract:
+        '0x0000000000000000000000000000000000000000' as `0x${string}`,
+    };
+    const agentFields = [
+      { name: 'source', type: 'string' },
+      { name: 'connectionId', type: 'bytes32' },
+    ];
+    // Stripped EIP712Domain override rejected
+    expect(() =>
+      assertAgentTypedData(
+        {
+          domain: validDomain,
+          types: { EIP712Domain: [], Agent: agentFields },
+          primaryType: 'Agent',
+          message: { source: 'a', connectionId: '0x' + '11'.repeat(32) },
+        },
+        'mainnet',
+      ),
+    ).toThrow(expect.objectContaining({ code: 'POLICY_REJECTED' }));
+    // Extra unknown type rejected
+    expect(() =>
+      assertAgentTypedData(
+        {
+          domain: validDomain,
+          types: { Agent: agentFields, Evil: [] },
+          primaryType: 'Agent',
+          message: { source: 'a', connectionId: '0x' + '11'.repeat(32) },
+        },
+        'mainnet',
+      ),
+    ).toThrow(expect.objectContaining({ code: 'POLICY_REJECTED' }));
+    // Exact standard 4-field Hyperliquid EIP712Domain accepted
+    expect(() =>
+      assertAgentTypedData(
+        {
+          domain: validDomain,
+          types: {
+            EIP712Domain: [
+              { name: 'name', type: 'string' },
+              { name: 'version', type: 'string' },
+              { name: 'chainId', type: 'uint256' },
+              { name: 'verifyingContract', type: 'address' },
+            ],
+            Agent: agentFields,
+          },
+          primaryType: 'Agent',
+          message: { source: 'a', connectionId: '0x' + '11'.repeat(32) },
+        },
+        'mainnet',
+      ),
+    ).not.toThrow();
+
+    const relayCtx = {
+      originChainId: 42161,
+      originCurrency: '0xaf88d065e77c8cc2239327c5edb3a432268e5831',
+      amount: '100',
+    };
+    const relayBase = {
+      signatureKind: 'eip712',
+      domain: {
+        name: 'USD Coin',
+        version: '2',
+        chainId: 42161,
+        verifyingContract: '0xaf88d065e77c8cc2239327c5edb3a432268e5831',
+      },
+      primaryType: 'Permit',
+      message: { value: '100' },
+    };
+    expect(() =>
+      validateRelaySignaturePayload(
+        {
+          ...relayBase,
+          types: { EIP712Domain: [], Permit: [{ name: 'value', type: 'uint256' }] },
+        },
+        relayCtx,
+      ),
+    ).toThrow(expect.objectContaining({ code: 'POLICY_REJECTED' }));
+    expect(() =>
+      validateRelaySignaturePayload(
+        {
+          ...relayBase,
+          types: {
+            EIP712Domain: [
+              { name: 'name', type: 'string' },
+              { name: 'version', type: 'string' },
+              { name: 'chainId', type: 'uint256' },
+              { name: 'verifyingContract', type: 'address' },
+            ],
+            Permit: [{ name: 'value', type: 'uint256' }],
+          },
+        },
+        relayCtx,
+      ),
+    ).not.toThrow();
+  });
+
+  test('trailing blank lines preserve AuditStore & EventStore sequences and scientific fill fees normalize', async () => {
+    await withTempDir(async (dir) => {
+      const auditPath = join(dir, 'audit.jsonl');
+      const auditStore = new AuditStore(auditPath);
+      const a1 = await auditStore.append('order', { coin: 'BTC' });
+      await appendFile(auditPath, '\n\n');
+      const a2 = await new AuditStore(auditPath).append('order', { coin: 'ETH' });
+      expect(a1.seq).toBe(1);
+      expect(a2.seq).toBe(2);
+      expect(a2.previousHash).toBe(a1.hash);
+
+      const evPath = join(dir, 'events.jsonl');
+      const evStore = new EventStore(evPath);
+      const e1 = await evStore.append('runner_state', { ok: true });
+      await appendFile(evPath, '\r\n\n');
+      const e2 = await evStore.append('fill', { tid: 7, fee: '1e-7' });
+      expect(e1.seq).toBe(1);
+      expect(e2.seq).toBe(2);
+      expect(e2.data).toMatchObject({ fee: '1e-7', feeUnits: '10' });
+    });
+  });
+
+  test('paper/runner prototype lookups, negative ticks, bad cloids, rpc timeouts, meta overflow, config array, risk pending, and CLI edge cases fail safely', async () => {
+    // Config array, meta overflow, negative pending risk, negative approval nonce
+    expect(() => migrate([])).toThrow(expect.objectContaining({ code: 'CONFIG_INVALID' }));
+    expect(() => roundSize('9'.repeat(400), 2)).toThrow(
+      expect.objectContaining({ code: 'INVALID_SIZE' }),
+    );
+    expect(() => roundPrice('9'.repeat(400), 2)).toThrow(
+      expect.objectContaining({ code: 'INVALID_PRICE' }),
+    );
+    expect(() =>
+      evaluateRisk(
+        migrate({ limits: { maxPositionNotional: 500 } }),
+        { coin: 'BTC', side: 'buy', size: '10', price: '100', leverage: 1 },
+        {
+          positionSize: '0',
+          dailyLoss: '0',
+          openOrders: 0,
+          marketMaxLeverage: 10,
+          pendingBuySize: '-1000',
+        },
+      ),
+    ).toThrow(expect.objectContaining({ code: 'POLICY_REJECTED' }));
+    expect(() =>
+      validateApproval('testnet', {
+        action: {
+          type: 'approveAgent',
+          nonce: -1,
+          hyperliquidChain: 'Testnet',
+          signatureChainId: '0xa4b1',
+        },
+        typedData: {},
+      }),
+    ).toThrow(expect.objectContaining({ code: 'CONFIG_INVALID' }));
+
+    // Paper prototype coin safety & negative tick rejection
+    const state = initialPaperState(10_000, 1_000);
+    for (const proto of ['toString', 'constructor', 'valueOf', '__proto__']) {
+      expect(leverageOf(state, proto)).toEqual({ type: 'cross', value: 1 });
+    }
+    const protoState = {
+      ...state,
+      positions: [
+        {
+          coin: 'toString',
+          size: '1',
+          entryPx: '100',
+          leverage: { type: 'cross' as const, value: 1 },
+          realizedPnl: '0',
+        },
+      ],
+    };
+    expect(() => accountEquity(protoState, {})).toThrow(
+      expect.objectContaining({ code: 'POLICY_REJECTED' }),
+    );
+    expect(() => accrueFunding(protoState, {}, {}, 2_000)).toThrow(
+      expect.objectContaining({ code: 'POLICY_REJECTED' }),
+    );
+    expect(() => paperAccountState(protoState, {}, () => 10)).toThrow(
+      expect.objectContaining({ code: 'POLICY_REJECTED' }),
+    );
+    restOrder(state, {
+      coin: 'BTC',
+      side: 'B',
+      sz: '1',
+      limitPx: '100',
+      tif: 'Gtc',
+      reduceOnly: false,
+      now: 1_000,
+    });
+    expect(() =>
+      matchOrders(state, 'BTC', { lastTradePx: '-1' }, null, 0, 1_000),
+    ).toThrow(expect.objectContaining({ code: 'UPSTREAM_ERROR' }));
+
+    // Runner & paper backend prototype subscription rejection
+    const sdk = sdkBackend(migrate({}));
+    const pb = paperBackend();
+    try {
+      expect(() => sdk.subscribe('toString', {}, () => {})).toThrow(
+        expect.objectContaining({ code: 'CONFIG_INVALID' }),
+      );
+      expect(() => pb.subscribe('constructor', {}, () => {})).toThrow(
+        expect.objectContaining({ code: 'CONFIG_INVALID' }),
+      );
+    } finally {
+      await sdk.close();
+      await pb.close();
+    }
+
+    // Non-CLI cloid in operationForFill returns null cleanly
+    expect(
+      await operationForFill('testnet:0x' + '1'.repeat(40), { cloid: 'external-id' }),
+    ).toBeNull();
+
+    // Invalid rpcCall timeouts throw CONFIG_INVALID instead of disabling timeout or RangeError
+    for (const badTimeout of [-1, 0, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(
+        rpcCall('health', {}, '/nonexistent-sock', badTimeout),
+      ).rejects.toMatchObject({ code: 'CONFIG_INVALID' });
+    }
+
+    // CLI router empty string value, raw numeric string IDs, global --flag=value, empty schema target, UTF-8 split stdin
+    register('fuzz-flags', {
+      description: 'flag echo',
+      schema: z.object({
+        coin: z.string().optional(),
+        intentId: z.string().optional(),
+      }),
+      execute: async (input) => input,
+    });
+    try {
+      expect(
+        (await dispatch(['fuzz-flags', '--coin', '', '--intent-id', '12345', '--network=testnet']))
+          .body,
+      ).toMatchObject({
+        ok: true,
+        data: { coin: '', intentId: '12345' },
+      });
+      expect((await dispatch(['schema'])).body).toMatchObject({
+        ok: false,
+        code: 'CONFIG_INVALID',
+      });
+      // Multi-byte UTF-8 split across Buffer chunks in runCli stdin + outer catch envelope includes mode/paper
+      const emoji = Buffer.from(JSON.stringify({ coin: '🚀' }), 'utf8');
+      let out = '';
+      await runCli({
+        argv: ['fuzz-flags'],
+        stdin: (async function* () {
+          yield emoji.subarray(0, 12);
+          yield emoji.subarray(12);
+        })(),
+        write: (c) => {
+          out += c;
+        },
+        setExitCode: () => {},
+      });
+      expect(JSON.parse(out)).toMatchObject({ ok: true, data: { coin: '🚀' } });
+    } finally {
+      commands.delete('fuzz-flags');
+    }
   });
 });

@@ -258,7 +258,10 @@ export async function operationForFill(
   scope: string,
   fill: { oid?: unknown; cloid?: unknown },
 ) {
-  let cloid = typeof fill.cloid === 'string' ? fill.cloid : undefined;
+  let cloid =
+    typeof fill.cloid === 'string' && /^0x[\da-f]{32}$/i.test(fill.cloid)
+      ? fill.cloid
+      : undefined;
   if (!cloid && typeof fill.oid === 'number' && Number.isSafeInteger(fill.oid))
     cloid = (
       await read(

@@ -627,6 +627,10 @@ export function rpcCall(
   } catch (error) {
     return Promise.reject(normalizeError(error));
   }
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
+    return Promise.reject(
+      new AgentCliError('CONFIG_INVALID', 'Invalid runner timeout'),
+    );
   return new Promise((resolve, reject) => {
     const socket = createConnection(targetPath);
     let buffer = '';

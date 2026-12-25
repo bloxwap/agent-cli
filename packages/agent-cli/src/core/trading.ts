@@ -213,13 +213,15 @@ export async function checkRisk(
       valuationPrice = intent.triggerPrice;
     }
   }
-  const position = state.assetPositions.find(
-    (p) => p.position.coin === intent.coin,
-  )?.position;
+  const position = (Array.isArray(state?.assetPositions)
+    ? state.assetPositions
+    : []
+  ).find((p) => p?.position?.coin === intent.coin)?.position;
   let openOrders = 0;
   let buys = 0n;
   let sells = 0n;
-  for (const order of orders) {
+  for (const order of Array.isArray(orders) ? orders : []) {
+    if (!order || typeof order !== 'object') continue;
     if (order.oid === ignoreOid) continue;
     openOrders++;
     if (order.coin !== intent.coin || order.reduceOnly) continue;
@@ -235,8 +237,11 @@ export async function checkRisk(
         valuationPrice = order.triggerPx;
       }
     }
-    if (order.side === 'B') buys += parseUsdc(order.sz, 18);
-    else if (order.side === 'A') sells += parseUsdc(order.sz, 18);
+    const orderSz = parseUsdc(order.sz, 18);
+    if (orderSz < 0n)
+      throw new AgentCliError('UPSTREAM_ERROR', 'Negative open order size');
+    if (order.side === 'B') buys += orderSz;
+    else if (order.side === 'A') sells += orderSz;
   }
   intent = { ...intent, leverage, valuationPrice };
   try {

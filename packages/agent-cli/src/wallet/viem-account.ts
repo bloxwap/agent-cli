@@ -8,7 +8,7 @@ import {
 } from './eip712.js';
 
 export function createViemAccount(privateKey: `0x${string}`) {
-  if (!/^0x[0-9a-fA-F]{64}$/.test(privateKey))
+  if (typeof privateKey !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(privateKey))
     throw new Error('Invalid secp256k1 private key');
   const keyBytes = hexToBytes(privateKey);
   const address = publicKeyToAddress(secp256k1.getPublicKey(keyBytes, false));

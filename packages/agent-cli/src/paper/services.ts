@@ -125,7 +125,9 @@ export function paperAccountState(
   let notional = 0n;
   let equity = parseUsdc(state.balance, 18);
   const positions = state.positions.map((position) => {
-    const mark = marks[position.coin];
+    const mark = Object.hasOwn(marks, position.coin)
+      ? marks[position.coin]
+      : undefined;
     if (!mark)
       throw new AgentCliError('POLICY_REJECTED', 'Paper mark unavailable', {
         coin: position.coin,
@@ -338,6 +340,16 @@ export function paperExchange(
     }
     if (priceUnits <= 0n)
       throw new AgentCliError('INVALID_PRICE', 'Price must be positive');
+    if (
+      !wire.t ||
+      typeof wire.t !== 'object' ||
+      Array.isArray(wire.t) ||
+      ('trigger' in wire.t &&
+        (!wire.t.trigger || typeof wire.t.trigger !== 'object')) ||
+      ('limit' in wire.t &&
+        (!wire.t.limit || typeof wire.t.limit !== 'object'))
+    )
+      throw new AgentCliError('CONFIG_INVALID', 'Invalid paper order type');
     if ('trigger' in wire.t) {
       let triggerUnits: bigint;
       try {
@@ -626,11 +638,12 @@ export function paperExchange(
         state.leverage[coin] = setting;
         const position = positionOf(state, coin);
         if (position) position.leverage = setting;
+        const equity = accountEquity(state, state.marks);
         const used = state.positions.reduce(
           (sum, p) => sum + initialMargin(p, state.marks[p.coin]),
           0n,
         );
-        if (used > accountEquity(state, state.marks))
+        if (used > equity)
           throw new AgentCliError(
             'INSUFFICIENT_MARGIN',
             'Leverage change exceeds available paper margin',
