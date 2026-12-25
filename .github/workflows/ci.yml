@@ -17,9 +17,11 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      commands_doc: ${{ steps.filter.outputs.commands_doc }}
     steps:
-      # Skip doc-only PRs: root Markdown, docs/ and evidence/ are not read by build, lint,
-      # typecheck or tests. Package Markdown (SKILL.md, README, CHANGELOG) is packed and tested, so it still runs.
+      # Skip doc-only PRs: root Markdown, docs/ (except generated docs/commands.md) and evidence/
+      # are not read by build, lint, typecheck or tests. Package Markdown (SKILL.md, README, CHANGELOG)
+      # and docs/commands.md are checked by tests/docs:check, so they still run.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
@@ -34,10 +36,12 @@ jobs:
               - '!.github/ISSUE_TEMPLATE/**'
               - '!.github/pull_request_template.md'
               - '!**/CODEOWNERS'
+            commands_doc:
+              - 'docs/commands.md'
 
   check:
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.code == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && (needs.changes.outputs.code == 'true' || needs.changes.outputs.commands_doc == 'true'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
