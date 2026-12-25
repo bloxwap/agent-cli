@@ -11,6 +11,10 @@ Unknown versions fail closed. Writes use a private temporary file and atomic ren
 `BLOXWAP_NETWORK`, `BLOXWAP_MODE`, `BLOXWAP_LOG_LEVEL` and
 `BLOXWAP_MASTER_ADDRESS` override stored values in commands. `config get` shows
 persisted values; `config validate` validates them without overrides.
+Runtime runner IPC overrides: `BLOXWAP_DIRECT=1` forces direct mode, bypassing
+runner IPC completely (equivalent to `--direct`); `BLOXWAP_ALLOW_WINDOWS_PIPE=1`
+explicitly opts into Windows named-pipe runner startup on trusted single-user
+hosts (otherwise Windows runner startup fails closed with `POLICY_REJECTED`).
 No wallet or credentials are bundled: bring your own agent wallet. Set
 `eoaKeyRef` to an `env:` reference such as `env:BLOXWAP_EOA_KEY` or a private
 `file:/absolute/private/path` reference. The referenced key must belong to a
@@ -50,7 +54,8 @@ configured code.
 
 ## Defaults and limits
 
-The default network is `testnet`, `logLevel` is `info`, and `runnerFallback` is
+The default network is `testnet`, `agentName` is `bloxwap` (up to 16 characters,
+used when approving Hyperliquid agents), `logLevel` is `info`, and `runnerFallback` is
 `true`. `allowedMarkets` defaults to an empty list (no market allowlist). Local
 risk limits are optional until configured:
 

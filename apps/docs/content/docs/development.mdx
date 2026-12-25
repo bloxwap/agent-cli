@@ -3,41 +3,43 @@ title: Development
 description: Build, type-check, and contribute to the CLI and docs workspace.
 ---
 
-Use Node.js 24 or newer and npm. One lockfile installs the CLI in
+Use Node.js 24 or newer and Bun. One `bun.lock` lockfile installs the CLI in
 `packages/agent-cli` and the Fumadocs app in `apps/docs`.
 
 ```sh
 bun install --frozen-lockfile
-npm run build
-npm run lint
-npm run typecheck
-npm run typecheck:tsc
-npm test
-npm run docs:build
-npm run docs:check
-npm run docs:check:tsc
+bun run check            # build + parallel lint, typecheck, and test
+TYPECHECK=tsc bun run typecheck
+bun run test:package     # pack tarball and smoke-test global install + skill install
+bun run coverage         # V8 coverage report
+bun run docs:build
+bun run docs:check
+TYPECHECK=tsc bun run docs:check
+bun run docs:smoke       # Playwright smoke test against apps/docs/out
 ```
 
 Type checking uses [tsrs](https://github.com/oxc-project/tsrs), the Rust port of the
-TypeScript 7 compiler, pinned to `0.18.0-ts7.1.0-dev.20260929`. The shared
-`packages/agent-cli/scripts/tsc-or-tsrs.mjs` wrapper resolves its native binary on
-macOS arm64 (Apple Silicon) and Linux x64/arm64, including glibc and musl.
-Windows and Intel Macs automatically use the installed TypeScript `^7.0.2`
-fallback; missing native binaries also fall back to tsc.
-The lockfile also retains TypeScript 6.0.3 for tsup peers
-that need the JavaScript compiler API; workspace fallback checks use TypeScript 7.0.2.
+TypeScript 7 compiler, pinned to `7.1.0`. The shared
+`packages/agent-cli/scripts/tsc-or-tsrs.mjs` wrapper resolves its native binary
+on macOS (`darwin-arm64`, `darwin-x64`), Linux (`linux-x64` and `linux-arm64`,
+glibc and musl), and Windows (`win32-x64`, `win32-arm64`), and falls back
+automatically to the installed workspace TypeScript `^7.1.2` (`tsc`) whenever a
+native binary is unavailable.
+The workspace root also retains TypeScript `6.0.3` for `tsup` peers that need
+the JavaScript compiler API; workspace fallback checks in `packages/agent-cli`
+and `apps/docs` use TypeScript `^7.1.2`.
 
-Use `npm run typecheck:tsc` for the CLI and `npm run docs:check:tsc` for docs to
-select tsc explicitly. Setting `TYPECHECK=tsc` also forces the wrapper to use tsc,
-including during `npm run docs:build`.
+Set `TYPECHECK=tsc` to select `tsc` explicitly (for example,
+`TYPECHECK=tsc bun run typecheck`, `TYPECHECK=tsc bun run docs:check`, or
+`TYPECHECK=tsc bun run docs:build`).
 
 The CLI build continues to bundle with tsup/esbuild; tsrs only checks types here.
 Docs builds run `next typegen` and the wrapper with `--noEmit` before `next build`.
-`typescript.ignoreBuildErrors` skips Next's duplicate type check, so use the npm
-build script to keep the explicit check in the build path.
+`typescript.ignoreBuildErrors` skips Next's duplicate type check, so use
+`bun run docs:build` to keep the explicit check in the build path.
 
-Run `npm run docs:dev` for http://localhost:3903, or `npm run docs:preview` after
-a static build. Generated command and skill pages come from `npm run docs:generate`
+Run `bun run docs:dev` for http://localhost:3903, or `bun run docs:preview` after
+a static build. Generated command and skill pages come from `bun run docs:generate`
 and are refreshed before docs builds. Edit their sources in the CLI rather than
 the generated pages.
 
@@ -46,5 +48,6 @@ mock Hyperliquid and Relay and must never contact live services. Keep
 secrets out of commits. Local state always lives under `~/.bloxwap` and uses the
 `BLOXWAP_` environment prefix. Record issue progress in `docs/PROGRESS.md`.
 
-CI checks tsrs and the tsc fallback on Linux and macOS arm64. Docs CI builds and
-checks the static export before deployment.
+CI runs on GitHub-hosted `ubuntu-24.04` and checks the workspace with `tsrs`
+alongside linting, docs checks, and unit tests. Docs CI builds, checks, and runs
+Playwright browser smoke tests against the static export before deployment.

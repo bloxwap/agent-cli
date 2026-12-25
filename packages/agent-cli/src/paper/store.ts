@@ -5,21 +5,15 @@ import { atomicWrite } from '../core/files.js';
 import { paperDir } from '../core/mode.js';
 import { AgentCliError } from '../errors/index.js';
 import { withFileLock } from '../core/lock.js';
-import { appendOnce, repairTornTail } from '../core/journal.js';
+import { appendOnce } from '../core/journal.js';
 import { requestDigest } from '../core/operations.js';
 import { EventStore } from '../runner/events.js';
-import {
-  paperStateSchema,
-  paperTradeSchema,
-  paperOrderResultSchema,
-} from './schema.js';
+import { paperStateSchema, paperOrderResultSchema } from './schema.js';
 import {
   initialPaperState,
   MAX_STATE_TRADES,
   type PaperState,
-  type PaperTrade,
 } from './simulator.js';
-export const PAPER_STATE_VERSION = 1 as const;
 export class PaperStore {
   private emit: (type: string, data: unknown) => Promise<void>;
   constructor(
@@ -182,35 +176,20 @@ export class PaperStore {
       return this.updateLoaded(state, mutate);
     });
   }
-  async readTrades(): Promise<PaperTrade[]> {
-    const state = await this.load();
-    return withFileLock(this.tradesPath + '.lock', async () => {
-      await repairTornTail(this.tradesPath);
-      try {
-        return (await readFile(this.tradesPath, 'utf8'))
-          .split('\n')
-          .filter(Boolean)
-          .map((line) => JSON.parse(line))
-          .filter(
-            (t) =>
-              t.sessionId === state.sessionId ||
-              (!t.sessionId && state.sessionId.startsWith('legacy-')),
-          )
-          .map((t) => paperTradeSchema.parse(t));
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-        throw error;
-      }
-    });
-  }
   async orderResult(cloid: string): Promise<unknown | null> {
     const state = await this.load();
     try {
-      return paperOrderResultSchema.parse(
+      const parsed = paperOrderResultSchema.safeParse(
         JSON.parse(await readFile(this.resultPath(state, cloid), 'utf8')),
-      ).result;
+      );
+      if (!parsed.success)
+        throw new AgentCliError('CONFIG_INVALID', 'Invalid paper order result');
+      return parsed.data.result;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      if (error instanceof AgentCliError) throw error;
+      if (error instanceof SyntaxError)
+        throw new AgentCliError('CONFIG_INVALID', 'Invalid paper order result');
       throw error;
     }
   }
@@ -225,9 +204,15 @@ export class PaperStore {
       const requestHash = requestDigest(wire);
       if (cloid) {
         try {
-          const record = paperOrderResultSchema.parse(
+          const parsed = paperOrderResultSchema.safeParse(
             JSON.parse(await readFile(this.resultPath(state, cloid), 'utf8')),
           );
+          if (!parsed.success)
+            throw new AgentCliError(
+              'CONFIG_INVALID',
+              'Invalid paper order result',
+            );
+          const record = parsed.data;
           if (record.requestHash !== requestHash)
             throw new AgentCliError(
               'CONFIG_INVALID',
@@ -235,7 +220,15 @@ export class PaperStore {
             );
           return record.result as T;
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            if (error instanceof AgentCliError) throw error;
+            if (error instanceof SyntaxError)
+              throw new AgentCliError(
+                'CONFIG_INVALID',
+                'Invalid paper order result',
+              );
+            throw error;
+          }
         }
       }
       return this.updateLoaded(state, async (latest) => {

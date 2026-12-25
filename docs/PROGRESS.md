@@ -1,5 +1,13 @@
 # Implementation progress
 
+## Repository health sweep — 2026-12-25
+
+- Inlined shipped legacy fallbacks (`audit`, `idempotency`, `lock`, `risk`) and removed dead code (including unused helpers, obsolete Prettier config, unused `Deposit.baseline`, and orphaned `.github/scripts/linux-run.sh`).
+- Reduced package/install footprint: replaced runtime `viem`, `ws`, and `@scure/bip39` dependencies with minimal local EIP-712/secp256k1, native `WebSocket`, and verified canonical BIP-39 English wordlist; excluded embedded `SKILL.md` from the npm ESM build while keeping `--define __AGENT_CLI_EMBED_SKILL__=true` for standalone compiled binaries; restored native `WebSocket` interception in the E2E preload hook.
+- Hardened parsers, EIP-712/signing policies (`EIP712Domain` override protection), journals (trailing blank line safety), paper/runner/CLI edge cases via fuzzing and deterministic regression tests.
+- Eliminated flaky tests (clock/timer races, tight IPC/polling timeouts, temp-dir & server cleanup leaks, Playwright search/preview races).
+- Optimized CI workflows (parallelized checks, native `ubuntu-24.04` Linux smokes, pre-build docs staleness verification, `docs/commands.md` path filters, non-sparse self-hosted checkout, `persist-credentials: false` in `version.yml`) and synchronized CLI schemas and docs.
+
 ## Glass social previews — 2026-12-16
 
 | Issue | State | Notes |
@@ -29,7 +37,7 @@ invoke publication with provenance. No package was published or workflow dispatc
 | #6 | done | JSON logging, recursive redaction, correlation IDs and size/day rotation. |
 | #7 | done | Requested SDK adapter, lazy WS factory, cached metadata, decimal rounding and remote signer abstraction. SDK requires Node 22.12+; final verification uses supported Node 22 and Bun. Shared metadata cache is exposed via market discovery. |
 | #8 | done | Service error adapters, redacted upstream detail, fixture-driven classification and retry defaults. |
-| #9 | done | Bounded jittered retries and per-signer persisted monotonic nonces guarded by exclusive locks. Stale locks fail closed. |
+| #9 | done | Per-signer persisted monotonic nonces guarded by exclusive locks; stale locks fail closed. (The unused standalone `src/core/retry.ts` helper was later removed in the dead-code sweep.) |
 | #10 | done | Superseded: the managed Privy signer was removed. Agents are bring-your-own EOA keys read through `eoaKeyRef` env/file references (`src/wallet/eoa.ts`, `src/wallet/secret.ts`); the signer exposes only guarded Agent typed-data signing. |
 | #11 | done | Closed as superseded: no Privy wallet or remote policy exists any more. The trade-only boundary is the local Agent-envelope check on every signature, the dispatch allowlist (withdraw/transfer/approval rejected with `POLICY_REJECTED`, tested) and Hyperliquid agent permissions. `policies/agent-trade-only.json`, `policyId`/`policyVersion` and `status.policy` were removed; configs written for Privy still load and can `rotate --eoa-key-ref` or `revoke`. |
 | #12 | done | Idempotent agent onboarding, persisted external master EIP-712 approvals/deeplink, expiry bound, agent/builder verification and master-key rejection. |

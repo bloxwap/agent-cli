@@ -35,9 +35,9 @@ Do not set `BLOXWAP_TEST_MASTER_KEY` in this mode. The external wallet retains i
 private key; the harness receives only signatures. From the repository root:
 
 ```sh
-npm ci
-npm run build
-npm run test:e2e
+bun install --frozen-lockfile
+bun run build
+bun run test:e2e
 ```
 
 The adapter is executed without a shell or arguments. It receives one JSON object

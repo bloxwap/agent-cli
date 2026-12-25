@@ -5,10 +5,19 @@
 @import '@bloxwap/hig/react/css/base';
 @import '@bloxwap/hig/react/css';
 
+/* Symbol fallback for technical glyphs like ⌘ (U+2318) in keyboard shortcut chips. */
+@font-face {
+  font-family: 'Bloxwap Mono Symbols';
+  src: url('@bloxwap/font/fonts/BloxwapMono/BloxwapMono-Variable.other.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+2302-23FD;
+}
+
 @theme inline {
   --font-sans: var(--hig-font-sans);
   --font-mono: var(--hig-font-mono);
-  --text-3xs: 0.625rem;
   --text-2xs: 0.6875rem;
   --radius-sm: var(--hig-radius-sm);
   --radius-md: var(--hig-radius-md);

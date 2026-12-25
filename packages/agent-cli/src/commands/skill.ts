@@ -5,11 +5,35 @@ import { readFile } from 'node:fs/promises';
 import { register } from '../core/router.js';
 import { atomicWrite } from '../core/config.js';
 import { AgentCliError } from '../errors/index.js';
+declare const __AGENT_CLI_EMBED_SKILL__: boolean | undefined;
+
+async function loadPackagedSkill(): Promise<{
+  cliVersion: string;
+  skillContent: string;
+}> {
+  if (
+    typeof __AGENT_CLI_EMBED_SKILL__ === 'boolean' &&
+    !__AGENT_CLI_EMBED_SKILL__
+  ) {
+    const [skillContent, manifest] = await Promise.all([
+      readFile(new URL('../SKILL.md', import.meta.url), 'utf8'),
+      readFile(new URL('../package.json', import.meta.url), 'utf8'),
+    ]);
+    const { version } = JSON.parse(manifest) as { version: string };
+    return { cliVersion: version, skillContent };
+  } else {
+    const { cliVersion, skillContent } = await import(
+      '../core/skill-content.js'
+    );
+    return { cliVersion, skillContent };
+  }
+}
+
 export async function installSkill(
   target: 'claude' | 'codex',
   options: { home?: string; codexHome?: string; force?: boolean } = {},
 ) {
-  const { cliVersion, skillContent } = await import('../core/skill-content.js');
+  const { cliVersion, skillContent } = await loadPackagedSkill();
   const home = options.home ?? homedir();
   const root =
     target === 'codex'

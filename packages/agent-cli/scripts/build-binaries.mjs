@@ -24,6 +24,8 @@ await Promise.all(
       'src/cli.ts',
       '--compile',
       '--minify',
+      '--define',
+      '__AGENT_CLI_EMBED_SKILL__=true',
       '--no-compile-autoload-dotenv',
       '--no-compile-autoload-bunfig',
       `--target=${target}`,

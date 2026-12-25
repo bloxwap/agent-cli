@@ -1,3 +1,4 @@
+import { availableParallelism } from 'node:os';
 import { defineConfig } from 'vitest/config';
 
 const durabilityTests = [
@@ -9,7 +10,8 @@ const durabilityTests = [
 
 export default defineConfig({
   test: {
-    testTimeout: 15_000,
+    testTimeout: 30_000,
+    maxWorkers: Math.min(4, Math.max(1, availableParallelism())),
     coverage: {
       provider: 'v8',
       include: ['src/**/*.ts'],

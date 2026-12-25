@@ -22,7 +22,12 @@ import {
   atomicWrite,
 } from '../core/config.js';
 import { type Mode } from '../core/mode.js';
-import { AgentCliError, normalizeError } from '../errors/index.js';
+import {
+  AgentCliError,
+  errorDefaults,
+  normalizeError,
+  type ErrorCode,
+} from '../errors/index.js';
 import { commands, type Context } from '../core/router.js';
 import {
   readRunnerPidState,
@@ -30,7 +35,7 @@ import {
   runningInfo,
   type Runner,
 } from './lifecycle.js';
-export interface RpcAuth {
+interface RpcAuth {
   secret: string;
   token: string;
   pid: number;
@@ -121,7 +126,7 @@ const aliases: Record<string, string> = {
   'config.get': 'config',
   'runner.shutdown': 'shutdown',
 };
-export const routedCommands = new Set([
+const routedCommands = new Set([
   'market',
   'status',
   'balance',
@@ -143,6 +148,13 @@ const requestSchema = z.object({
   method: z.string(),
   params: z.record(z.string(), z.unknown()).default({}),
 });
+const contextSchema = z
+  .object({
+    configPath: z.string().min(1).optional(),
+    network: z.enum(['mainnet', 'testnet']).optional(),
+    mode: z.enum(['live', 'paper']).optional(),
+  })
+  .strict();
 export async function rpcServer(
   runner: Runner,
   context: Context,
@@ -297,13 +309,18 @@ export async function rpcServer(
               const request =
                 preparsed ?? requestSchema.parse(JSON.parse(line));
               id = request.id;
-              const metadata = request.params.__context as
-                | {
-                    configPath?: string;
-                    network?: string;
-                    mode?: Mode;
-                  }
-                | undefined;
+              let metadata: z.infer<typeof contextSchema> | undefined;
+              if (request.params.__context !== undefined) {
+                const parsedContext = contextSchema.safeParse(
+                  request.params.__context,
+                );
+                if (!parsedContext.success)
+                  throw new AgentCliError(
+                    'CONFIG_INVALID',
+                    'Invalid runner context',
+                  );
+                metadata = parsedContext.data;
+              }
               if (
                 metadata &&
                 ((metadata.network &&
@@ -315,7 +332,9 @@ export async function rpcServer(
                   'CONFIG_INVALID',
                   'Runner belongs to a different config or network',
                 );
-              const name = aliases[request.method] ?? request.method;
+              const name = Object.hasOwn(aliases, request.method)
+                ? aliases[request.method]
+                : request.method;
               actionName = name;
               cloid = request.params.cloid;
               if (name === 'runner.ping') {
@@ -570,19 +589,63 @@ export function rpcCall(
   auth?: RpcAuth,
 ): Promise<unknown> {
   const targetPath = path ?? socketPath(stateDir(), auth?.secret);
+  const id = 1;
+  const isPing = method === 'runner.ping';
+  const handshakeNonce = auth ? randomBytes(16).toString('hex') : undefined;
+  let initialPayload: string;
+  try {
+    // Validate params serializability before opening the socket so BigInt /
+    // circular payloads reject cleanly instead of throwing inside 'connect'.
+    JSON.stringify(params);
+    if (auth && isPing) {
+      initialPayload =
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id,
+          method: 'runner.ping',
+          params: {
+            ...params,
+            nonce: handshakeNonce,
+            auth: pingRequestMac(auth.secret, handshakeNonce!),
+          },
+        }) + '\n';
+    } else if (auth) {
+      initialPayload =
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'auth',
+          method: 'runner.ping',
+          params: {
+            nonce: handshakeNonce,
+            auth: pingRequestMac(auth.secret, handshakeNonce!),
+          },
+        }) + '\n';
+    } else {
+      initialPayload =
+        JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n';
+    }
+  } catch (error) {
+    return Promise.reject(normalizeError(error));
+  }
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
+    return Promise.reject(
+      new AgentCliError('CONFIG_INVALID', 'Invalid runner timeout'),
+    );
   return new Promise((resolve, reject) => {
-    const id = 1;
     const socket = createConnection(targetPath);
     let buffer = '';
     let settled = false;
-    const isPing = method === 'runner.ping';
-    const handshakeNonce = auth ? randomBytes(16).toString('hex') : undefined;
     let stage: 'handshake' | 'command' =
       auth && !isPing ? 'handshake' : 'command';
-    const done = (fn: () => void) => {
+    const settleResolve = (value: unknown) => {
       if (settled) return;
       settled = true;
-      fn();
+      resolve(value);
+    };
+    const settleReject = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
     };
     socket.setEncoding('utf8');
     socket.setTimeout(timeoutMs, () =>
@@ -594,35 +657,11 @@ export function rpcCall(
       ),
     );
     socket.once('connect', () => {
-      if (auth && isPing) {
-        socket.write(
-          JSON.stringify({
-            jsonrpc: '2.0',
-            id,
-            method: 'runner.ping',
-            params: {
-              ...params,
-              nonce: handshakeNonce,
-              auth: pingRequestMac(auth.secret, handshakeNonce!),
-            },
-          }) + '\n',
-        );
-      } else if (auth) {
-        socket.write(
-          JSON.stringify({
-            jsonrpc: '2.0',
-            id: 'auth',
-            method: 'runner.ping',
-            params: {
-              nonce: handshakeNonce,
-              auth: pingRequestMac(auth.secret, handshakeNonce!),
-            },
-          }) + '\n',
-        );
-      } else {
-        socket.write(
-          JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n',
-        );
+      try {
+        socket.write(initialPayload);
+      } catch (error) {
+        settleReject(normalizeError(error));
+        socket.destroy();
       }
     });
     socket.on('data', (chunk) => {
@@ -636,16 +675,34 @@ export function rpcCall(
         const line = buffer.slice(0, newline);
         buffer = buffer.slice(newline + 1);
         try {
-          const response = JSON.parse(line);
+          const response: unknown = JSON.parse(line);
+          if (
+            !response ||
+            typeof response !== 'object' ||
+            Array.isArray(response)
+          )
+            throw new AgentCliError('NETWORK_ERROR', 'Invalid runner response');
+          const frame = response as {
+            jsonrpc?: unknown;
+            id?: unknown;
+            error?: unknown;
+            result?: unknown;
+          };
           if (stage === 'handshake') {
+            const res =
+              frame.result &&
+              typeof frame.result === 'object' &&
+              !Array.isArray(frame.result)
+                ? (frame.result as { pid?: unknown; proof?: unknown })
+                : undefined;
             if (
-              response.jsonrpc !== '2.0' ||
-              response.id !== 'auth' ||
-              response.error ||
+              frame.jsonrpc !== '2.0' ||
+              frame.id !== 'auth' ||
+              frame.error ||
               !auth ||
-              response.result?.pid !== auth.pid ||
+              res?.pid !== auth.pid ||
               !safeEqual(
-                response.result?.proof,
+                res?.proof,
                 pingResponseMac(
                   auth.secret,
                   handshakeNonce!,
@@ -676,26 +733,54 @@ export function rpcCall(
             );
             continue;
           }
-          if (response.jsonrpc !== '2.0' || response.id !== id)
-            throw new Error('Invalid runner response');
-          if (response.error) {
-            const error = response.error.data;
-            done(() =>
-              reject(
-                new AgentCliError(
-                  error.code,
-                  error.message,
-                  error.details,
-                  error.retryable,
-                ),
-              ),
+          if (frame.jsonrpc !== '2.0' || frame.id !== id)
+            throw new AgentCliError('NETWORK_ERROR', 'Invalid runner response');
+          if (frame.error) {
+            const rawErr =
+              typeof frame.error === 'object' && !Array.isArray(frame.error)
+                ? (frame.error as { message?: unknown; data?: unknown })
+                : null;
+            const data =
+              rawErr?.data &&
+              typeof rawErr.data === 'object' &&
+              !Array.isArray(rawErr.data)
+                ? (rawErr.data as {
+                    code?: unknown;
+                    message?: unknown;
+                    details?: unknown;
+                    retryable?: unknown;
+                  })
+                : null;
+            const code: ErrorCode =
+              typeof data?.code === 'string' &&
+              Object.hasOwn(errorDefaults, data.code)
+                ? (data.code as ErrorCode)
+                : 'INTERNAL';
+            const message =
+              typeof data?.message === 'string'
+                ? data.message
+                : typeof rawErr?.message === 'string'
+                  ? rawErr.message
+                  : 'Invalid runner error';
+            const err = new AgentCliError(
+              code,
+              message,
+              data?.details ?? null,
+              typeof data?.retryable === 'boolean' ? data.retryable : undefined,
             );
+            settleReject(err);
           } else {
             if (auth && isPing) {
+              const res =
+                frame.result &&
+                typeof frame.result === 'object' &&
+                !Array.isArray(frame.result)
+                  ? (frame.result as { pid?: unknown; proof?: unknown })
+                  : undefined;
               if (
-                response.result?.pid !== auth.pid ||
+                res?.pid !== auth.pid ||
                 !safeEqual(
-                  response.result?.proof,
+                  res?.proof,
                   pingResponseMac(
                     auth.secret,
                     handshakeNonce!,
@@ -709,39 +794,44 @@ export function rpcCall(
                   'Runner failed mutual authentication',
                 );
             }
-            done(() => resolve(response.result));
+            settleResolve(frame.result);
           }
           socket.end();
         } catch (error) {
-          done(() => reject(error));
+          settleReject(
+            error instanceof AgentCliError
+              ? error
+              : new AgentCliError(
+                  'NETWORK_ERROR',
+                  error instanceof Error
+                    ? error.message
+                    : 'Invalid runner response',
+                ),
+          );
           socket.destroy();
         }
       }
     });
     socket.once('error', (error) =>
-      done(() =>
-        reject(
-          error instanceof AgentCliError
-            ? error
-            : new AgentCliError(
-                ['ENOENT', 'ECONNREFUSED'].includes(
-                  (error as NodeJS.ErrnoException).code ?? '',
-                )
-                  ? 'RUNNER_NOT_RUNNING'
-                  : 'NETWORK_ERROR',
-                error.message,
-              ),
-        ),
+      settleReject(
+        error instanceof AgentCliError
+          ? error
+          : new AgentCliError(
+              ['ENOENT', 'ECONNREFUSED'].includes(
+                (error as NodeJS.ErrnoException).code ?? '',
+              )
+                ? 'RUNNER_NOT_RUNNING'
+                : 'NETWORK_ERROR',
+              error.message,
+            ),
       ),
     );
     socket.once('end', () => {
       if (!settled)
-        done(() =>
-          reject(
-            new AgentCliError(
-              'NETWORK_ERROR',
-              'Runner disconnected; reconcile exchange state',
-            ),
+        settleReject(
+          new AgentCliError(
+            'NETWORK_ERROR',
+            'Runner disconnected; reconcile exchange state',
           ),
         );
     });
@@ -761,7 +851,7 @@ export async function routeToRunner(
     return { routed: false as const };
   const config = await loadConfig(context.configPath);
   const mode: Mode =
-    context.paper === true || name === 'paper'
+    context.paper === true
       ? 'paper'
       : context.paper === false
         ? 'live'

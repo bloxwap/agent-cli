@@ -23,7 +23,6 @@ test('fund persists and reuses unexpired quotes', async () => {
     const dependencies = {
       path: join(dir, 'deposits.json'),
       relay: { quote } as unknown as RelayClient,
-      baseline: async () => '0',
       qr: async () => ({ qrAscii: null, qrPath: null }),
     };
     const input = fundSchema.parse({ amount: '10', qr: false });

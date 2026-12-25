@@ -85,8 +85,8 @@ agent-cli paper reset --yes           # start a new session
 
 ## Verification
 
-The simulator core is deterministic and covered by fixture-book unit tests
-(book walking, resting fills, reduce-only, TP/SL, fees, funding, liquidation);
-unit tests never touch the network. An optional env-gated smoke test
-(`BLOXWAP_PAPER_SMOKE=1 npx vitest run test/paper-smoke.test.ts`) reads real
-mainnet public data when explicitly enabled.
+The simulator core is deterministic and covered by offline fixture-book unit
+test suites (`paper-simulator.test.ts`, `paper-exchange.test.ts`,
+`paper-engine.test.ts`, `paper-store.test.ts`, and `paper-mode.test.ts`)
+covering book walking, resting fills, reduce-only, TP/SL, fees, funding, and
+liquidation; unit tests never touch the network.

@@ -1,11 +1,6 @@
 import assert from 'node:assert/strict';
 import { formatPrice } from '@bloxwap/hyperliquid/utils';
 
-export {
-  requiredTestnetSecrets,
-  requireTestnetEnvironment,
-} from './testnet-signers.mjs';
-
 // No wallet key enters this driver. Approvals use the caller's external wallet
 // or the separate disposable CI-only signer; production keys stay external.
 export async function testnetLifecycle({

@@ -4,11 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const mocks = vi.hoisted(() => {
-  const wsCalls: { url: unknown; protocols: unknown }[] = [];
   const transportConfigs: {
     isTestnet?: boolean;
     resubscribe?: boolean;
-    webSocketFactory?: (url: string, protocols?: string | string[]) => unknown;
   }[] = [];
   const stateListeners: ((event: { detail: string }) => void)[] = [];
   const subscribeCalls: {
@@ -18,12 +16,6 @@ const mocks = vi.hoisted(() => {
   }[] = [];
   const closeFn = vi.fn(async () => {});
   const unsubscribeFn = vi.fn(async () => {});
-
-  class MockWebSocket {
-    constructor(url: unknown, protocols?: unknown) {
-      wsCalls.push({ url, protocols });
-    }
-  }
 
   class MockWebSocketTransport {
     events = {
@@ -35,71 +27,50 @@ const mocks = vi.hoisted(() => {
       },
     };
     close = closeFn;
-    constructor(options: {
-      isTestnet?: boolean;
-      resubscribe?: boolean;
-      webSocketFactory?: (
-        url: string,
-        protocols?: string | string[],
-      ) => unknown;
-    }) {
+    constructor(options: { isTestnet?: boolean; resubscribe?: boolean }) {
       transportConfigs.push(options);
     }
   }
 
-  class MockSubscriptionClient {
-    l2Book = vi.fn(
+  const makeSub = (type: string) =>
+    vi.fn(
       async (
+        _config: unknown,
         params: Record<string, unknown>,
         listener: (data: unknown) => void,
       ) => {
-        subscribeCalls.push({ type: 'l2Book', params, listener });
+        subscribeCalls.push({ type, params, listener });
         return { unsubscribe: unsubscribeFn };
       },
     );
-    trades = vi.fn(
-      async (
-        params: Record<string, unknown>,
-        listener: (data: unknown) => void,
-      ) => {
-        subscribeCalls.push({ type: 'trades', params, listener });
-        return { unsubscribe: unsubscribeFn };
-      },
-    );
-    bbo = vi.fn(
-      async (
-        params: Record<string, unknown>,
-        listener: (data: unknown) => void,
-      ) => {
-        subscribeCalls.push({ type: 'bbo', params, listener });
-        return { unsubscribe: unsubscribeFn };
-      },
-    );
-  }
 
   return {
-    wsCalls,
     transportConfigs,
     stateListeners,
     subscribeCalls,
     closeFn,
     unsubscribeFn,
-    MockWebSocket,
     MockWebSocketTransport,
-    MockSubscriptionClient,
+    l2Book: makeSub('l2Book'),
+    trades: makeSub('trades'),
+    bbo: makeSub('bbo'),
   };
 });
-
-vi.mock('ws', () => ({
-  default: mocks.MockWebSocket,
-}));
 
 vi.mock('@bloxwap/hyperliquid/transport/websocket', () => ({
   WebSocketTransport: mocks.MockWebSocketTransport,
 }));
 
-vi.mock('@bloxwap/hyperliquid/api/subscription/client', () => ({
-  SubscriptionClient: mocks.MockSubscriptionClient,
+vi.mock('@bloxwap/hyperliquid/api/subscription/l2Book', () => ({
+  l2Book: mocks.l2Book,
+}));
+
+vi.mock('@bloxwap/hyperliquid/api/subscription/trades', () => ({
+  trades: mocks.trades,
+}));
+
+vi.mock('@bloxwap/hyperliquid/api/subscription/bbo', () => ({
+  bbo: mocks.bbo,
 }));
 
 import { paperBackend, startPaperEngine } from '../src/paper/engine.js';
@@ -110,28 +81,23 @@ const originalFetch = globalThis.fetch;
 
 afterEach(() => {
   vi.stubGlobal('fetch', originalFetch);
-  mocks.wsCalls.length = 0;
   mocks.transportConfigs.length = 0;
   mocks.stateListeners.length = 0;
   mocks.subscribeCalls.length = 0;
   mocks.closeFn.mockClear();
   mocks.unsubscribeFn.mockClear();
+  mocks.l2Book.mockClear();
+  mocks.trades.mockClear();
+  mocks.bbo.mockClear();
 });
 
-test('paperBackend wires WebSocketTransport, webSocketFactory, SubscriptionClient, state events, and close', async () => {
+test('paperBackend wires WebSocketTransport, subscription subpaths, state events, and close', async () => {
   const backend = paperBackend();
   expect(mocks.transportConfigs).toHaveLength(1);
-  expect(mocks.transportConfigs[0].isTestnet).toBe(false);
-  expect(mocks.transportConfigs[0].resubscribe).toBe(true);
-
-  const ws = mocks.transportConfigs[0].webSocketFactory!(
-    'wss://api.hyperliquid.xyz/ws',
-    ['hl'],
-  );
-  expect(ws).toBeInstanceOf(mocks.MockWebSocket);
-  expect(mocks.wsCalls).toEqual([
-    { url: 'wss://api.hyperliquid.xyz/ws', protocols: ['hl'] },
-  ]);
+  expect(mocks.transportConfigs[0]).toEqual({
+    isTestnet: false,
+    resubscribe: true,
+  });
 
   const states: string[] = [];
   backend.onState((state) => states.push(state));
@@ -148,6 +114,10 @@ test('paperBackend wires WebSocketTransport, webSocketFactory, SubscriptionClien
   });
   await sub.unsubscribe();
   expect(mocks.unsubscribeFn).toHaveBeenCalledTimes(1);
+
+  expect(() => backend.subscribe('unknown', {}, listener)).toThrow(
+    'Unsupported paper subscription: unknown',
+  );
 
   await backend.close();
   expect(mocks.closeFn).toHaveBeenCalledTimes(1);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, rmSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -32,7 +32,7 @@ export function smokeInvocation(binary, args, env = process.env) {
   return { file: binary, argv: args };
 }
 
-export function stageBinaryForColima(binary, env = process.env) {
+function stageBinaryForColima(binary, env = process.env) {
   const root = join(
     env.HOME || homedir(),
     '.bloxwap-ci',
@@ -45,17 +45,19 @@ export function stageBinaryForColima(binary, env = process.env) {
   return { staged, root };
 }
 
-export function smokeBinary(binary, env = process.env) {
+function smokeBinary(binary, env = process.env) {
   let target = binary;
   let stagedRoot;
+  let codexHome;
   if (env.BLOXWAP_SMOKE_DOCKER_PLATFORM) {
     ({ staged: target, root: stagedRoot } = stageBinaryForColima(binary, env));
   }
   try {
-    const run = (args) => {
+    const run = (args, extraEnv = {}) => {
       const { file, argv } = smokeInvocation(target, args, env);
       return JSON.parse(
         execFileSync(file, argv, {
+          env: { ...env, ...extraEnv },
           input: '',
           encoding: 'utf8',
           timeout: 60_000,
@@ -66,13 +68,23 @@ export function smokeBinary(binary, env = process.env) {
     const order = run(['schema', 'order']);
     assert.equal(order.ok, true);
     assert.ok(order.data.input.properties.coin);
+    if (!env.BLOXWAP_SMOKE_DOCKER_PLATFORM) {
+      codexHome = mkdtempSync(join(tmpdir(), 'bloxwap-bin-skill-'));
+      const skill = run(['skill', 'install', '--target', 'codex'], {
+        CODEX_HOME: codexHome,
+      });
+      assert.equal(skill.ok, true);
+      assert.equal(skill.data.changed, true);
+      assert.ok(statSync(skill.data.path).isFile());
+    }
     const where = env.BLOXWAP_SMOKE_DOCKER_PLATFORM
       ? env.BLOXWAP_SMOKE_DOCKER_PLATFORM
       : env.BLOXWAP_SMOKE_ROSETTA === '1'
         ? 'darwin/x64 (Rosetta)'
         : `${process.platform}/${process.arch}`;
-    console.log(`PASS: standalone ${where} CLI help and order schema`);
+    console.log(`PASS: standalone ${where} CLI help, order schema, and skill install`);
   } finally {
+    if (codexHome) rmSync(codexHome, { recursive: true, force: true });
     if (stagedRoot) rmSync(stagedRoot, { recursive: true, force: true });
   }
 }

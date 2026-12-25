@@ -272,7 +272,11 @@ export function emitOrderUpdates(updates) {
   const frame = JSON.stringify({ channel: 'orderUpdates', data: updates });
   for (const socket of orderSockets) {
     if (socket.readyState !== 1) continue;
-    socket.emit('message', frame, false);
+    if (typeof socket.emit === 'function') {
+      socket.emit('message', frame, false);
+    } else if (typeof socket.dispatchEvent === 'function') {
+      socket.dispatchEvent(new MessageEvent('message', { data: frame }));
+    }
   }
 }
 

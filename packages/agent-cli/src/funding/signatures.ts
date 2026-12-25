@@ -142,8 +142,12 @@ export async function submitDepositSignature(
         );
         const status = (await (options.check ?? jsonRequest)(
           checkUrl.toString(),
-        )) as { status?: string };
-        if (status.status === 'complete' || status.status === 'success') {
+        )) as { status?: string } | null;
+        if (
+          status &&
+          typeof status === 'object' &&
+          (status.status === 'complete' || status.status === 'success')
+        ) {
           await updateDeposits(options.path, (fresh) => {
             const current = selectDeposit(fresh, depositId, options.account);
             current.completedSteps.push(stepId);

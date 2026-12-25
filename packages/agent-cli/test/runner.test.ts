@@ -1,12 +1,12 @@
 import { expect, test } from 'vitest';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { rm, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { Runner, runningInfo } from '../src/runner/lifecycle.js';
 import { rpcServer } from '../src/runner/rpc.js';
 import { migrate } from '../src/core/config.js';
+import { makeSocketTempDir } from './test-helpers.js';
 test('single instance and graceful cleanup preserve external state', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'bloxwap-runner-'));
+  const dir = await makeSocketTempDir();
   const signer = {
     address: ('0x' + 'a'.repeat(40)) as `0x${string}`,
     signTypedData: async () => '0x123' as `0x${string}`,
@@ -30,7 +30,7 @@ test('single instance and graceful cleanup preserve external state', async () =>
   }
 });
 test('a dead PID restarts and readiness is explicit', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'bloxwap-runner-restart-'));
+  const dir = await makeSocketTempDir();
   const runner = new Runner(migrate({}), dir);
   try {
     const { writeFile } = await import('node:fs/promises');

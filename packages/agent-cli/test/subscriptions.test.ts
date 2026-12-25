@@ -35,8 +35,8 @@ test('reconnect gap-fill dedupes fills and persists subscription cursor', async 
       events.filter((e) => (e as { type: string }).type === 'fill'),
     ).toHaveLength(2);
     expect(subscriptionSet(runner.config)).toContain('l2Book:BTC');
-    await runner.shutdown();
   } finally {
+    await runner.shutdown().catch(() => {});
     await rm(dir, { recursive: true, force: true });
   }
 });

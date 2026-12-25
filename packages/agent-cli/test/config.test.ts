@@ -10,8 +10,10 @@ test('atomic private store, migration and corrupt input', async () => {
   const path = join(dir, 'state', 'config.json');
   try {
     await saveConfig({ network: 'testnet' }, path);
-    expect((await stat(path)).mode & 0o777).toBe(0o600);
-    expect((await stat(join(dir, 'state'))).mode & 0o777).toBe(0o700);
+    if (process.platform !== 'win32') {
+      expect((await stat(path)).mode & 0o777).toBe(0o600);
+      expect((await stat(join(dir, 'state'))).mode & 0o777).toBe(0o700);
+    }
     expect(
       (await loadConfig(path, { BLOXWAP_NETWORK: 'mainnet' })).network,
     ).toBe('mainnet');

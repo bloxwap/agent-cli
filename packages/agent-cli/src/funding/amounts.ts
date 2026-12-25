@@ -14,7 +14,7 @@ function checkDecimals(decimals: number) {
 }
 export function parseUsdc(value: string, decimals: number): bigint {
   checkDecimals(decimals);
-  if (!DECIMAL_RE.test(value))
+  if (typeof value !== 'string' || !DECIMAL_RE.test(value))
     throw new AgentCliError(
       'INVALID_SIZE',
       'Expected nonnegative decimal string',
@@ -48,15 +48,6 @@ export function formatUsdc(value: bigint, decimals: number): string {
     .padStart(decimals, '0')
     .replace(TRAILING_ZEROS_RE, '');
   return `${negative ? '-' : ''}${absolute / scale}.${fraction}`;
-}
-export const toHyperCore = (evm: bigint) => evm * 100n;
-export function fromHyperCore(core: bigint) {
-  if (core % 100n !== 0n)
-    throw new AgentCliError(
-      'INVALID_SIZE',
-      'Conversion would lose HyperCore precision',
-    );
-  return core / 100n;
 }
 
 // Expand finite JS numbers without scientific notation before exact parsing.

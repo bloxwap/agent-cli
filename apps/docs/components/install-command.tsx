@@ -3,7 +3,7 @@
 import { useId, useState } from 'react';
 import { CopyButton } from './copy-button';
 
-export const PACKAGE = '@bloxwap/agent-cli';
+const PACKAGE = '@bloxwap/agent-cli';
 
 const managers = [
   { name: 'bun', command: `bun add -g ${PACKAGE}` },

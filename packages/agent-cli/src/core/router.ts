@@ -16,7 +16,7 @@ export interface Context {
   runner?: boolean;
   streaming?: boolean;
 }
-export interface Command {
+interface Command {
   description: string;
   schema: z.ZodType;
   execute: (
@@ -24,7 +24,7 @@ export interface Command {
     context: Context,
   ) => Promise<unknown>;
 }
-export let routing:
+let routing:
   | ((
       name: string,
       input: Record<string, unknown>,
@@ -130,14 +130,17 @@ export async function dispatch(argv: string[], stdin = '') {
         positional.splice(0, positional.length, 'help');
         continue;
       }
-      if (arg === '--config') {
-        context.configPath = argv[++i];
+      if (arg === '--config' || arg.startsWith('--config=')) {
+        context.configPath =
+          arg === '--config' ? argv[++i] : arg.slice('--config='.length);
         if (!context.configPath)
           throw new AgentCliError('CONFIG_INVALID', '--config requires a path');
         continue;
       }
-      if (arg === '--network') {
-        context.network = z.enum(['mainnet', 'testnet']).parse(argv[++i]);
+      if (arg === '--network' || arg.startsWith('--network=')) {
+        const net =
+          arg === '--network' ? argv[++i] : arg.slice('--network='.length);
+        context.network = z.enum(['mainnet', 'testnet']).parse(net);
         continue;
       }
       if (arg === '--paper') {
@@ -152,8 +155,10 @@ export async function dispatch(argv: string[], stdin = '') {
         context.direct = true;
         continue;
       }
-      if (arg === '--json') {
-        Object.assign(input, parseJsonObject(argv[++i]));
+      if (arg === '--json' || arg.startsWith('--json=')) {
+        const payload =
+          arg === '--json' ? argv[++i] : arg.slice('--json='.length);
+        Object.assign(input, parseJsonObject(payload));
         continue;
       }
       if (arg.startsWith('--no-')) {
@@ -163,14 +168,16 @@ export async function dispatch(argv: string[], stdin = '') {
         continue;
       }
       if (arg.startsWith('--')) {
-        const [flag, inline] = arg.slice(2).split('=', 2);
+        const eq = arg.indexOf('=', 2);
+        const flag = eq < 0 ? arg.slice(2) : arg.slice(2, eq);
+        const inline = eq < 0 ? undefined : arg.slice(eq + 1);
         const key = flag.replace(/-([a-z])/g, (_, c: string) =>
           c.toUpperCase(),
         );
         const raw =
           inline !== undefined
             ? inline
-            : argv[i + 1] && !argv[i + 1].startsWith('--')
+            : argv[i + 1] !== undefined && !argv[i + 1].startsWith('--')
               ? argv[++i]
               : undefined;
         input[key] =
@@ -183,7 +190,19 @@ export async function dispatch(argv: string[], stdin = '') {
                   'triggerPrice',
                   'signature',
                   'builderSignature',
+                  'revokeSignature',
                   'cloid',
+                  'intentId',
+                  'intent',
+                  'depositId',
+                  'stepId',
+                  'requestId',
+                  'coin',
+                  'agentName',
+                  'referralCode',
+                  'eoaKeyRef',
+                  'masterAddress',
+                  'builderAddress',
                 ].includes(key)
               ? raw
               : parseValue(raw);
@@ -233,6 +252,11 @@ export async function dispatch(argv: string[], stdin = '') {
           exitCode: 0,
           context,
         };
+      if (!args[0])
+        throw new AgentCliError(
+          'CONFIG_INVALID',
+          'schema requires a command name or --all',
+        );
       return { body: success(schemas(args[0]), mode), exitCode: 0, context };
     }
     const command = commands.get(name);

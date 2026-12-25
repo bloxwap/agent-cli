@@ -28,10 +28,13 @@ export async function journalTail(
       const buffer = Buffer.allocUnsafe(length);
       await file.read(buffer, 0, length, size - length);
       const terminated = buffer[length - 1] === 10;
-      const end = terminated ? length - 1 : length;
+      let end = terminated ? length - 1 : length;
+      if (terminated)
+        while (end > 0 && (buffer[end - 1] === 10 || buffer[end - 1] === 13))
+          end--;
       const newline = end > 0 ? buffer.lastIndexOf(10, end - 1) : -1;
-      if (newline >= 0 || length === maxLength) {
-        if (newline < 0 && size > length)
+      if ((end > 0 && newline >= 0) || length === maxLength) {
+        if (end > 0 && newline < 0 && size > length)
           throw new AgentCliError(
             'CONFIG_INVALID',
             'Journal record exceeds size limit',
@@ -40,7 +43,8 @@ export async function journalTail(
         return {
           size,
           start: size - length + newline + 1,
-          tail: buffer.subarray(newline + 1, end).toString('utf8'),
+          tail:
+            end === 0 ? '' : buffer.subarray(newline + 1, end).toString('utf8'),
           terminated,
         };
       }
@@ -130,9 +134,23 @@ export async function appendOnce<T extends { eventId?: string }>(
     const index = `${path}.index/${key}.json`;
     let reservation: { offset: number; result?: T } | undefined;
     try {
-      reservation = JSON.parse(await readFile(index, 'utf8'));
+      const parsed: unknown = JSON.parse(await readFile(index, 'utf8'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+        throw new AgentCliError(
+          'CONFIG_INVALID',
+          'Invalid journal reservation',
+        );
+      reservation = parsed as { offset: number; result?: T };
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        if (error instanceof AgentCliError) throw error;
+        if (error instanceof SyntaxError)
+          throw new AgentCliError(
+            'CONFIG_INVALID',
+            'Invalid journal reservation',
+          );
+        throw error;
+      }
     }
     if (reservation) {
       if (!Number.isSafeInteger(reservation.offset) || reservation.offset < 0)
@@ -140,8 +158,10 @@ export async function appendOnce<T extends { eventId?: string }>(
           'CONFIG_INVALID',
           'Invalid journal reservation',
         );
-      if (reservation.result) {
+      if (reservation.result !== undefined) {
         if (
+          !reservation.result ||
+          typeof reservation.result !== 'object' ||
           reservation.result.eventId !== eventId ||
           (await stat(path)).size <= reservation.offset
         )
@@ -179,13 +199,27 @@ export async function appendOnce<T extends { eventId?: string }>(
           ).split('\n');
           carry = lines.pop()!;
           for (const line of lines.filter(Boolean)) {
-            const record = JSON.parse(line) as T;
-            if (record.eventId === eventId) {
+            let record: unknown;
+            try {
+              record = JSON.parse(line);
+            } catch {
+              throw new AgentCliError(
+                'CONFIG_INVALID',
+                'Corrupt journal record during replay',
+                { path },
+              );
+            }
+            if (
+              record &&
+              typeof record === 'object' &&
+              !Array.isArray(record) &&
+              (record as T).eventId === eventId
+            ) {
               await atomicWrite(
                 index,
                 JSON.stringify({ offset: reservation.offset, result: record }),
               );
-              return record;
+              return record as T;
             }
           }
         }

@@ -1,6 +1,5 @@
-import { expect, test, vi } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { afterEach, expect, test, vi } from 'vitest';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { dispatch } from '../src/core/router.js';
 import '../src/commands/config.js';
@@ -13,7 +12,7 @@ import '../src/commands/init.js';
 import '../src/commands/fund.js';
 import '../src/commands/rotate.js';
 import '../src/commands/revoke.js';
-import { saveConfig, migrate } from '../src/core/config.js';
+import { saveConfig, migrate, stateDir } from '../src/core/config.js';
 import { PaperStore } from '../src/paper/store.js';
 import { paperEvents } from '../src/runner/events.js';
 import { readAudit } from '../src/core/audit.js';
@@ -23,6 +22,14 @@ import { Runner } from '../src/runner/lifecycle.js';
 import { rpcServer, socketPath } from '../src/runner/rpc.js';
 import { placeOrder, orderSchema } from '../src/commands/order.js';
 import { mockTrading } from './fixtures.js';
+import { makeSocketTempDir, restoreUnmockedFetch } from './test-helpers.js';
+
+afterEach(async () => {
+  restoreUnmockedFetch();
+  vi.restoreAllMocks();
+  await paperEvents.flush();
+  await rm(stateDir(), { recursive: true, force: true });
+});
 const json = (data: unknown) =>
   new Response(JSON.stringify(data), {
     status: 200,
@@ -255,7 +262,7 @@ test('paper events carry paper:true and the events command reads the paper journ
   expect(paperAudit.some((entry) => entry.stage === 'fill')).toBe(true);
 });
 test('paper commands never route to the live runner socket', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'bloxwap-rpc-paper-'));
+  const dir = await makeSocketTempDir();
   const runner = new Runner(migrate({}), dir);
   let served = 0;
   try {

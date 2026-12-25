@@ -8,9 +8,9 @@ export async function ensureReferral(config: Config) {
   if (!config.masterAddress)
     throw new AgentCliError('CONFIG_INVALID', 'Master address required');
   const referral = await hlInfo<{
-    referredBy: { code: string } | null;
-  }>(config.network, 'referral', { user: config.masterAddress });
-  if (referral.referredBy)
+    referredBy?: { code?: string } | null;
+  } | null>(config.network, 'referral', { user: config.masterAddress });
+  if (referral?.referredBy?.code)
     return {
       referralCode: referral.referredBy.code,
       referralApplied: true,

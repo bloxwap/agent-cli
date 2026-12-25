@@ -3,16 +3,14 @@ import {
   appendFile,
   link,
   mkdir,
-  mkdtemp,
   readFile,
   rm,
   truncate,
   unlink,
   writeFile,
 } from 'node:fs/promises';
-import { createConnection, createServer, type Server } from 'node:net';
+import { createConnection, createServer, Socket, type Server } from 'node:net';
 import { createHash } from 'node:crypto';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import {
@@ -26,7 +24,6 @@ import { health, runnerHealth, startHeartbeat } from '../src/runner/health.js';
 import {
   Runner,
   activeRunner,
-  isAlive,
   runnerPidPath,
   runningInfo,
   setActiveRunner,
@@ -51,10 +48,15 @@ import {
 import { withFileLock } from '../src/core/lock.js';
 import { commands } from '../src/core/router.js';
 import { AgentCliError } from '../src/errors/index.js';
+import {
+  makeSocketTempDir,
+  restoreUnmockedFetch,
+  waitForLockContender,
+} from './test-helpers.js';
 
 const tempDirs: string[] = [];
-async function makeDir(prefix: string) {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
+async function makeDir(_prefix?: string) {
+  const dir = await makeSocketTempDir();
   tempDirs.push(dir);
   return dir;
 }
@@ -64,16 +66,10 @@ const dummySigner = {
   signTypedData: async () => '0x1234' as `0x${string}`,
 };
 
-function restoreFetchStub() {
-  vi.stubGlobal('fetch', async () => {
-    throw new Error('Unit test attempted an unmocked network request');
-  });
-}
-
 afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
-  restoreFetchStub();
+  restoreUnmockedFetch();
   if (activeRunner) {
     try {
       await activeRunner.shutdown();
@@ -350,9 +346,10 @@ describe('runner/events coverage', () => {
           paper: false,
         }) + '\n',
       );
+      const followerWaiting = waitForLockContender(path + '.lock');
       releasePausedScope!();
-      // Give followEvents a moment to call stat(path) and wait on withFileLock
-      await new Promise((r) => setTimeout(r, 5));
+      // Wait deterministically for followEvents to finish stat(path) and block on withFileLock.
+      await followerWaiting;
       await truncate(path, 0);
     });
 
@@ -414,39 +411,37 @@ describe('runner/health coverage', () => {
       lastFill: null,
     } as unknown as Subscriptions;
 
-    // Without masterAddress -> skips hlInfo & pollDeposits
+    // Without masterAddress -> skips pollDeposits
     const noMaster = new Runner(migrate({}), dir);
     startHeartbeat(noMaster, subs);
     await noMaster.shutdown();
 
-    // With masterAddress & failing fetch -> enters .catch and logs error event
-    const withMaster = new Runner(
-      migrate({ masterAddress: '0x' + 'c'.repeat(40) }),
-      dir,
-    );
-    const appendSpy = vi.spyOn(events, 'append');
-    startHeartbeat(withMaster, subs);
-    await withMaster.shutdown();
-    expect(appendSpy).toHaveBeenCalledWith(
-      'error',
-      expect.objectContaining({ ok: false }),
-      expect.any(Object),
-    );
+    // With masterAddress & corrupt deposits.json -> enters .catch and logs error event
+    const depositsPath = join(stateDir(), 'deposits.json');
+    await mkdir(stateDir(), { recursive: true });
+    await writeFile(depositsPath, '{corrupt');
+    try {
+      const withMaster = new Runner(
+        migrate({ masterAddress: '0x' + 'c'.repeat(40) }),
+        dir,
+      );
+      const appendSpy = vi.spyOn(events, 'append');
+      startHeartbeat(withMaster, subs);
+      await withMaster.shutdown();
+      expect(appendSpy).toHaveBeenCalledWith(
+        'error',
+        expect.objectContaining({ ok: false }),
+        expect.any(Object),
+      );
+    } finally {
+      await unlink(depositsPath).catch(() => {});
+    }
   });
 });
 
 describe('runner/lifecycle coverage', () => {
-  test('runnerPidPath(paper) and isAlive cover live, dead, and EPERM processes', () => {
+  test('runnerPidPath(paper) targets paper state directory', () => {
     expect(runnerPidPath('paper')).toContain('paper');
-    expect(isAlive(process.pid)).toBe(true);
-    expect(isAlive(2147483647)).toBe(false);
-
-    vi.spyOn(process, 'kill').mockImplementationOnce(() => {
-      const err = new Error('EPERM') as NodeJS.ErrnoException;
-      err.code = 'EPERM';
-      throw err;
-    });
-    expect(isAlive(12345)).toBe(true);
   });
 
   test('runningInfo handles corrupt pid, dead-on-second-check, unknown holder, activeRunner, startup timeout, and ping token mismatch', async () => {
@@ -931,7 +926,7 @@ describe('runner/rpc coverage', () => {
     let release!: () => void;
     const started = new Promise<void>((r) => (entered = r));
     const hold = new Promise<void>((r) => (release = r));
-    await rpcServer(rStop, { pretty: false }, async () => {
+    const stopServer = await rpcServer(rStop, { pretty: false }, async () => {
       entered();
       await hold;
       return { ok: true };
@@ -946,9 +941,18 @@ describe('runner/rpc coverage', () => {
           throw new Error('returned early');
         }),
       ]);
-      // Queue a second request behind req1 via raw socket (stopping error responds with id: null)
-      let req2Sent!: () => void;
-      const req2Written = new Promise<void>((r) => (req2Sent = r));
+      // Queue a second request behind req1 via raw socket (stopping error responds with id: null).
+      // Wait for the server socket's data event (which runs after rpcServer's listener queues req2)
+      // before calling rStop.shutdown().
+      const req2Queued = new Promise<void>((resolve) => {
+        stopServer.once('connection', (srvSock) => {
+          let received = '';
+          srvSock.on('data', (chunk) => {
+            received += chunk.toString('utf8');
+            if (received.includes('\n')) resolve();
+          });
+        });
+      });
       const req2Nonce = '0123456789abcdef0123456789abcdef';
       const req2Raw = new Promise<string>((resolve, reject) => {
         const s = createConnection(pStop);
@@ -967,7 +971,6 @@ describe('runner/rpc coverage', () => {
                 },
               },
             }) + '\n',
-            () => req2Sent(),
           );
         });
         s.on('data', (chunk) => {
@@ -979,8 +982,7 @@ describe('runner/rpc coverage', () => {
         });
         s.on('error', reject);
       });
-      await Promise.race([req2Written, req2Raw]);
-      await new Promise((r) => setTimeout(r, 5));
+      await Promise.race([req2Queued, req2Raw]);
       // Initiate shutdown -> sets stopping = true while req1 is running and req2 is queued
       shuttingDown = rStop.shutdown();
       // Connect a new client while stopping === true -> server destroys socket immediately
@@ -1007,6 +1009,7 @@ describe('runner/rpc coverage', () => {
     const huge = 'x'.repeat(1_100_000);
     const hugeErr = 'q '.repeat(300_000);
     let mode:
+      | 'fence'
       | 'non-mutation-big'
       | 'mutation-big-fail'
       | 'mutation-big-destroyed'
@@ -1017,7 +1020,8 @@ describe('runner/rpc coverage', () => {
     let releaseSlow: (() => void) | undefined;
     let enteredSlow: (() => void) | undefined;
 
-    await rpcServer(rBig, { pretty: false }, async () => {
+    const bigServer = await rpcServer(rBig, { pretty: false }, async () => {
+      if (mode === 'fence') return { ok: true };
       if (mode === 'non-mutation-big') return { huge };
       if (mode === 'mutation-big-fail') return { huge };
       if (mode === 'mutation-big-destroyed') {
@@ -1042,8 +1046,24 @@ describe('runner/rpc coverage', () => {
       });
       throw new AgentCliError('UPSTREAM_ERROR', 'late err');
     });
+    let lastBigSocket: Socket | undefined;
+    bigServer.on('connection', (sock) => {
+      lastBigSocket = sock;
+    });
 
     const pBig = socketPath(dirBig, rBig.ipcSecret);
+    const origSetTimeout = Socket.prototype.setTimeout;
+    let triggerTimeout: (() => void) | undefined;
+    const timeoutSpy = vi
+      .spyOn(Socket.prototype, 'setTimeout')
+      .mockImplementation(function (
+        this: Socket,
+        ms: number,
+        cb?: () => void,
+      ) {
+        if (ms === 5_000 && cb) triggerTimeout = cb;
+        return origSetTimeout.call(this, ms, cb);
+      });
     try {
       // Oversized non-mutation response -> CONFIG_INVALID
       mode = 'non-mutation-big';
@@ -1073,25 +1093,55 @@ describe('runner/rpc coverage', () => {
 
       // Destroyed socket during oversized mutation response -> !socket.destroyed false at L273
       mode = 'mutation-big-destroyed';
+      triggerTimeout = undefined;
       let slowReady = new Promise<void>((r) => (enteredSlow = r));
-      const timedOut1 = expect(
-        rpcCall('cancel', {}, pBig, 50, bigAuth),
-      ).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
-      await slowReady;
+      const call1 = rpcCall('cancel', {}, pBig, 5_000, bigAuth);
+      const timedOut1 = expect(call1).rejects.toMatchObject({
+        code: 'NETWORK_ERROR',
+      });
+      await Promise.race([
+        slowReady,
+        call1.then(() => {
+          throw new Error('returned early');
+        }),
+      ]);
+      const srvSock1 = lastBigSocket!;
+      const srvClosed1 = srvSock1.destroyed
+        ? Promise.resolve()
+        : new Promise<void>((r) => srvSock1.once('close', r));
+      triggerTimeout!();
       await timedOut1;
+      await srvClosed1;
       releaseSlow?.();
-      await new Promise((r) => setTimeout(r, 5));
 
       // Destroyed socket during error -> !socket.destroyed false at L331
       mode = 'err-destroyed';
+      triggerTimeout = undefined;
       slowReady = new Promise<void>((r) => (enteredSlow = r));
-      const timedOut2 = expect(
-        rpcCall('status', {}, pBig, 50, bigAuth),
-      ).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
-      await slowReady;
+      const call2 = rpcCall('status', {}, pBig, 5_000, bigAuth);
+      const timedOut2 = expect(call2).rejects.toMatchObject({
+        code: 'NETWORK_ERROR',
+      });
+      await Promise.race([
+        slowReady,
+        call2.then(() => {
+          throw new Error('returned early');
+        }),
+      ]);
+      const srvSock2 = lastBigSocket!;
+      const srvClosed2 = srvSock2.destroyed
+        ? Promise.resolve()
+        : new Promise<void>((r) => srvSock2.once('close', r));
+      triggerTimeout!();
       await timedOut2;
+      await srvClosed2;
       releaseSlow?.();
-      await new Promise((r) => setTimeout(r, 5));
+
+      // Synchronize on the serialized RPC queue so prior receipt writes finish before deleting `results/`.
+      mode = 'fence';
+      expect(await rpcCall('status', {}, pBig, 15_000, bigAuth)).toEqual({
+        ok: true,
+      });
 
       // Replace `results` directory with a regular file so atomicWrite fails!
       const resultsPath = join(dirBig, 'results');
@@ -1116,6 +1166,7 @@ describe('runner/rpc coverage', () => {
         details: { outcome: 'unknown', cloid: '0x3', receiptUnavailable: true },
       });
     } finally {
+      timeoutSpy.mockRestore();
       releaseSlow?.();
       await rBig.shutdown();
     }

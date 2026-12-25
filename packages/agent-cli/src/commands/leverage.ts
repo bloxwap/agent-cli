@@ -43,19 +43,26 @@ export async function setLeverage(
         : Promise.resolve(undefined),
     ]);
     if (
+      !Number.isInteger(market.maxLeverage) ||
+      market.maxLeverage < 1 ||
+      (config.limits.maxLeverage !== undefined &&
+        !Number.isFinite(config.limits.maxLeverage)) ||
       input.leverage >
-      Math.min(market.maxLeverage, config.limits.maxLeverage ?? Infinity)
+        Math.min(market.maxLeverage, config.limits.maxLeverage ?? Infinity)
     )
       throw new AgentCliError(
         'POLICY_REJECTED',
         'Leverage or market exceeds configured limits',
       );
-    if (
-      config.limits.dailyLoss !== undefined &&
-      parseUsdc(loss!, 18) >
-        parseUsdc(decimalNumber(config.limits.dailyLoss), 18)
-    )
-      throw new AgentCliError('POLICY_REJECTED', 'Daily loss cap exceeded');
+    if (config.limits.dailyLoss !== undefined) {
+      const lossUnits = parseUsdc(loss!, 18);
+      if (
+        lossUnits < 0n ||
+        !Number.isFinite(config.limits.dailyLoss) ||
+        lossUnits > parseUsdc(decimalNumber(config.limits.dailyLoss), 18)
+      )
+        throw new AgentCliError('POLICY_REJECTED', 'Daily loss cap exceeded');
+    }
     return exchangeAction('updateLeverage', () =>
       clients.exchange.updateLeverage({
         asset: market.asset,

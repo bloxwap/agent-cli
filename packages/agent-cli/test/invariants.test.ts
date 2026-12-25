@@ -14,11 +14,16 @@ import {
 import {
   AuditStore,
   auditFill,
+  auditedAction,
   readAudit,
   verifyAudit,
 } from '../src/core/audit.js';
-import { intentForFill } from '../src/core/audit.js';
-import { auditedAction } from '../src/core/audit.js';
+import { responseOids } from '../src/core/idempotency.js';
+import {
+  bindOrderIdentity,
+  operationForFill,
+  updateOrderRecord,
+} from '../src/core/operations.js';
 import { EventStore, readEvents } from '../src/runner/events.js';
 import { Runner } from '../src/runner/lifecycle.js';
 import { rpcAuth, rpcServer, rpcCall, socketPath } from '../src/runner/rpc.js';
@@ -26,6 +31,7 @@ import { placeOrder, orderSchema } from '../src/commands/order.js';
 import { modifyOrders, modifySchema } from '../src/commands/modify.js';
 import { cancelOrders, cancelSchema } from '../src/commands/cancel.js';
 import { accountFixture, mockTrading, quoteFixture } from './fixtures.js';
+import { makeSocketTempDir } from './test-helpers.js';
 import { AgentCliError } from '../src/errors/index.js';
 import { mapHyperliquidError } from '../src/errors/mappers.js';
 import { fund, fundSchema } from '../src/commands/fund.js';
@@ -216,7 +222,7 @@ test('concurrent orders cannot both pass the same position limit', async () => {
 });
 
 test('a live runner rejects an order after config mode flips to paper', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'bloxwap-mode-'));
+  const dir = await makeSocketTempDir();
   const path = join(dir, 'config.json');
   const config = liveConfig();
   await saveConfig(config, path);
@@ -395,7 +401,6 @@ test('funding rejects an origin decimals mismatch and shows verified units', asy
         fundSchema.parse({ amount: '50', originDecimals: 6, qr: false }),
         {
           path,
-          baseline: async () => '0',
           qr: async () => ({ qrAscii: null, qrPath: null }),
           relay: {
             quote: async () => ({
@@ -414,7 +419,6 @@ test('funding rejects an origin decimals mismatch and shows verified units', asy
       fundSchema.parse({ amount: '10', originDecimals: 6, qr: false }),
       {
         path,
-        baseline: async () => '0',
         qr: async () => ({ qrAscii: null, qrPath: null }),
         relay: {
           quote: async (request: { amount: string }) => ({
@@ -449,7 +453,6 @@ function deposit(extra: Partial<Deposit> = {}): Deposit {
     quote: quoteFixture,
     expiresAt: Date.now() + 60_000,
     state: 'awaiting_funds',
-    baseline: '0',
     createdAt: Date.now(),
     completedSteps: [],
     ...extra,
@@ -460,60 +463,64 @@ test('expired deposits and reduce-only actions do not block trading forever', as
   const services = mockTrading();
   const config = liveConfig();
   const path = join(stateDir(), 'deposits.json');
-  await writeDeposits(
-    [
-      deposit({
-        expiresAt: Date.now() - DEPOSIT_EXPIRY_GRACE_MS - 1_000,
-      }),
-    ],
-    path,
-  );
-  await expect(
-    placeOrder(config, orderInput(), services),
-  ).resolves.toMatchObject({
-    cloid: expect.stringMatching(/^0x[0-9a-f]{32}$/),
-  });
-  await writeDeposits(
-    [deposit({ id: 'open', expiresAt: Date.now() + 3_600_000 })],
-    path,
-  );
-  await expect(
-    placeOrder(config, orderInput(), services),
-  ).rejects.toMatchObject({
-    code: 'DEPOSIT_PENDING',
-  });
-  services.orders = async () => [
-    {
-      coin: 'BTC',
-      oid: 4,
-      sz: '0.001',
-      limitPx: '20000',
-      side: 'A',
-      reduceOnly: true,
-    },
-  ];
-  await expect(
-    cancelOrders(config, cancelSchema.parse({ oid: 4 }), services),
-  ).resolves.toMatchObject({ cancelled: ['4'] });
-  await expect(
-    placeOrder(
-      config,
-      orderSchema.parse({ ...orderInput(), side: 'sell', reduceOnly: true }),
-      services,
-    ),
-  ).resolves.toMatchObject({ cloid: expect.any(String) });
-  expect(await abandonDeposit('open', path)).toMatchObject({
-    state: 'abandoned',
-  });
-  services.orders = async () => [];
-  await expect(
-    placeOrder(config, orderInput(), services),
-  ).resolves.toBeTruthy();
-  const sample = deposit({ baseline: '2' });
-  expect(advanceDeposit(sample, 'success', '2.6', { ledgerCredit: '1' })).toBe(
-    'settled',
-  );
-  expect(advanceDeposit(sample, 'success', '3')).toBe('pending');
+  try {
+    await writeDeposits(
+      [
+        deposit({
+          expiresAt: Date.now() - DEPOSIT_EXPIRY_GRACE_MS - 1_000,
+        }),
+      ],
+      path,
+    );
+    await expect(
+      placeOrder(config, orderInput(), services),
+    ).resolves.toMatchObject({
+      cloid: expect.stringMatching(/^0x[0-9a-f]{32}$/),
+    });
+    await writeDeposits(
+      [deposit({ id: 'open', expiresAt: Date.now() + 3_600_000 })],
+      path,
+    );
+    await expect(
+      placeOrder(config, orderInput(), services),
+    ).rejects.toMatchObject({
+      code: 'DEPOSIT_PENDING',
+    });
+    services.orders = async () => [
+      {
+        coin: 'BTC',
+        oid: 4,
+        sz: '0.001',
+        limitPx: '20000',
+        side: 'A',
+        reduceOnly: true,
+      },
+    ];
+    await expect(
+      cancelOrders(config, cancelSchema.parse({ oid: 4 }), services),
+    ).resolves.toMatchObject({ cancelled: ['4'] });
+    await expect(
+      placeOrder(
+        config,
+        orderSchema.parse({ ...orderInput(), side: 'sell', reduceOnly: true }),
+        services,
+      ),
+    ).resolves.toMatchObject({ cloid: expect.any(String) });
+    expect(await abandonDeposit('open', path)).toMatchObject({
+      state: 'abandoned',
+    });
+    services.orders = async () => [];
+    await expect(
+      placeOrder(config, orderInput(), services),
+    ).resolves.toBeTruthy();
+    const sample = deposit();
+    expect(advanceDeposit(sample, 'success', { ledgerCredit: '1' })).toBe(
+      'settled',
+    );
+    expect(advanceDeposit(sample, 'success')).toBe('pending');
+  } finally {
+    await rm(path, { force: true });
+  }
 });
 
 test('an in-flight deposit poll does not drop a deposit added beside it', async () => {
@@ -530,7 +537,7 @@ test('an in-flight deposit poll does not drop a deposit added beside it', async 
     resumeStatus = resolve;
   });
   try {
-    const polling = pollDeposits('testnet', master, '0', {
+    const polling = pollDeposits('testnet', master, {
       path,
       ledger: async () => [],
       relay: {
@@ -645,34 +652,42 @@ test('fill linkage compares order ids exactly', async () => {
   const response = (oid: number) => ({
     result: { response: { data: { statuses: [{ resting: { oid } }] } } },
   });
-  const entries = [
-    {
-      seq: 1,
-      timestamp: '',
-      intentId: 'twelve',
-      stage: 'response',
-      data: response(12),
-      previousHash: '',
-      hash: '',
-    },
-    {
-      seq: 2,
-      timestamp: '',
-      intentId: 'onetwothree',
-      stage: 'response',
-      data: response(123),
-      previousHash: '',
-      hash: '',
-    },
-  ];
-  expect(intentForFill(entries, { oid: 12 })?.intentId).toBe('twelve');
-  expect(intentForFill([...entries].reverse(), { oid: 12 })?.intentId).toBe(
+  const config = migrate({
+    network: 'testnet',
+    masterAddress: '0x' + '1'.repeat(40),
+  });
+  const twelve = await bindOrderIdentity(config, {
+    intentId: 'twelve',
+    coin: 'BTC',
+    size: '1',
+  });
+  twelve.state = 'complete';
+  twelve.result = response(12);
+  await updateOrderRecord(twelve);
+
+  const oneTwoThree = await bindOrderIdentity(config, {
+    intentId: 'onetwothree',
+    coin: 'BTC',
+    size: '2',
+  });
+  oneTwoThree.state = 'complete';
+  oneTwoThree.result = response(123);
+  await updateOrderRecord(oneTwoThree);
+
+  expect(responseOids(response(12))).toEqual([12]);
+  expect(responseOids(response(123))).toEqual([123]);
+  expect((await operationForFill(twelve.scope, { oid: 12 }))?.intentId).toBe(
     'twelve',
   );
-  await auditFill({ oid: 12, tid: 12, cloid: undefined });
+  expect(
+    (await operationForFill(twelve.scope, { oid: 123 }))?.intentId,
+  ).toBe('onetwothree');
+  expect(await operationForFill(twelve.scope, { oid: 1 })).toBeNull();
+
+  await auditFill({ oid: 12, tid: 12, scope: twelve.scope, cloid: undefined });
   const recorded = (await readAudit()).filter(
     (entry) =>
       entry.stage === 'fill' && (entry.data as { tid?: number }).tid === 12,
   );
-  expect(recorded.at(-1)?.intentId).not.toBe('onetwothree');
+  expect(recorded.at(-1)?.intentId).toBe('twelve');
 });

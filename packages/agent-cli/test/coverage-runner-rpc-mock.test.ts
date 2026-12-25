@@ -144,11 +144,15 @@ describe('runner/rpc and runner/events low-level mock edge cases', () => {
     const runner = new Runner(migrate({}), dir);
     const logSpy = vi.spyOn(runner.logger, 'log');
     let rejectPending: ((err: Error) => void) | undefined;
+    let enteredLate: (() => void) | undefined;
     let shouldBlockAndFail = false;
     await rpcServer(runner, { pretty: false }, async () => {
       if (shouldBlockAndFail) {
         shouldBlockAndFail = false;
-        await new Promise<void>((_res, rej) => (rejectPending = rej));
+        await new Promise<void>((_res, rej) => {
+          rejectPending = rej;
+          enteredLate?.();
+        });
       }
       return { ok: true };
     });
@@ -171,10 +175,13 @@ describe('runner/rpc and runner/events low-level mock edge cases', () => {
       // 3. Fast-path runner.ping write throws once -> queued runner.ping fallback executes and writes pong
       const pingSock = new MockSocket();
       let pingAttempts = 0;
+      let pingDone!: () => void;
+      const pingWritten = new Promise<void>((r) => (pingDone = r));
       pingSock.writeImpl = (chunk: string) => {
         pingAttempts++;
         if (pingAttempts === 1) throw new Error('transient fast-path write error');
         pingSock.written.push(chunk);
+        pingDone();
         return true;
       };
       const pingNonce = '0123456789abcdef0123456789abcdef';
@@ -191,7 +198,7 @@ describe('runner/rpc and runner/events low-level mock edge cases', () => {
           },
         }) + '\n',
       );
-      await new Promise((r) => setTimeout(r, 20));
+      await pingWritten;
       expect(pingSock.written).toHaveLength(1);
       expect(JSON.parse(pingSock.written[0])).toMatchObject({
         id: 7,
@@ -209,6 +216,9 @@ describe('runner/rpc and runner/events low-level mock edge cases', () => {
 
       // 4. Synchronous write failure in both normal and catch blocks triggers .catch RPC write failed handler
       const brokenWriteSock = new MockSocket();
+      const brokenClosed = new Promise<void>((r) =>
+        brokenWriteSock.once('close', r),
+      );
       brokenWriteSock.writeImpl = () => {
         throw new Error('socket write exploded');
       };
@@ -228,7 +238,7 @@ describe('runner/rpc and runner/events low-level mock edge cases', () => {
           },
         }) + '\n',
       );
-      await new Promise((r) => setTimeout(r, 20));
+      await brokenClosed;
       expect(brokenWriteSock.destroyed).toBe(true);
       expect(logSpy).toHaveBeenCalledWith(
         'error',
@@ -254,6 +264,7 @@ describe('runner/rpc and runner/events low-level mock edge cases', () => {
       //    and new connection while stopping === true is destroyed immediately
       const lateErrSock = new MockSocket();
       const lateNonce = 'fedcba9876543210fedcba9876543210';
+      const lateEntered = new Promise<void>((r) => (enteredLate = r));
       onConn(lateErrSock as unknown as Socket);
       shouldBlockAndFail = true;
       lateErrSock.emit(
@@ -270,7 +281,7 @@ describe('runner/rpc and runner/events low-level mock edge cases', () => {
           },
         }) + '\n',
       );
-      await new Promise((r) => setTimeout(r, 15));
+      await lateEntered;
       lateErrSock.destroy();
       const shuttingDown = runner.shutdown();
       const duringStopSock = new MockSocket();

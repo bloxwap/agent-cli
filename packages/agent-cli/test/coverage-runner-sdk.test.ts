@@ -3,27 +3,39 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const sdkMocks = vi.hoisted(() => ({
-  transportOptions: null as {
-    isTestnet?: boolean;
-    resubscribe?: boolean;
-    webSocketFactory?: (url: string, protocols?: string | string[]) => unknown;
-  } | null,
-  events: new EventTarget(),
-  close: vi.fn(async () => {}),
-  wsCtor: vi.fn(),
-  hlInfo: vi.fn(),
-  unsubscribe: vi.fn(async () => {}),
-  subscribeCalls: [] as { type: string; params: Record<string, unknown> }[],
-}));
-
-vi.mock('ws', () => ({
-  default: class MockWebSocket {
-    constructor(url: string, protocols?: string | string[]) {
-      sdkMocks.wsCtor(url, protocols);
-    }
-  },
-}));
+const sdkMocks = vi.hoisted(() => {
+  const subscribeCalls: { type: string; params: Record<string, unknown> }[] =
+    [];
+  const unsubscribe = vi.fn(async () => {});
+  const makeSub = (type: string) =>
+    vi.fn(
+      async (
+        _config: unknown,
+        params: Record<string, unknown>,
+        _listener: (data: unknown) => void,
+      ) => {
+        subscribeCalls.push({ type, params });
+        return { unsubscribe };
+      },
+    );
+  return {
+    transportOptions: null as {
+      isTestnet?: boolean;
+      resubscribe?: boolean;
+    } | null,
+    events: new EventTarget(),
+    close: vi.fn(async () => {}),
+    hlInfo: vi.fn(),
+    unsubscribe,
+    subscribeCalls,
+    userEvents: makeSub('userEvents'),
+    userFills: makeSub('userFills'),
+    orderUpdates: makeSub('orderUpdates'),
+    clearinghouseState: makeSub('clearinghouseState'),
+    allMids: makeSub('allMids'),
+    l2Book: makeSub('l2Book'),
+  };
+});
 
 vi.mock('@bloxwap/hyperliquid/transport/websocket', () => ({
   WebSocketTransport: class MockWebSocketTransport {
@@ -35,25 +47,23 @@ vi.mock('@bloxwap/hyperliquid/transport/websocket', () => ({
   },
 }));
 
-vi.mock('@bloxwap/hyperliquid/api/subscription/client', () => ({
-  SubscriptionClient: class MockSubscriptionClient {
-    constructor() {
-      return new Proxy(
-        {},
-        {
-          get:
-            (_target, prop: string) =>
-            async (
-              params: Record<string, unknown>,
-              _listener: (data: unknown) => void,
-            ) => {
-              sdkMocks.subscribeCalls.push({ type: prop, params });
-              return { unsubscribe: sdkMocks.unsubscribe };
-            },
-        },
-      );
-    }
-  },
+vi.mock('@bloxwap/hyperliquid/api/subscription/userEvents', () => ({
+  userEvents: sdkMocks.userEvents,
+}));
+vi.mock('@bloxwap/hyperliquid/api/subscription/userFills', () => ({
+  userFills: sdkMocks.userFills,
+}));
+vi.mock('@bloxwap/hyperliquid/api/subscription/orderUpdates', () => ({
+  orderUpdates: sdkMocks.orderUpdates,
+}));
+vi.mock('@bloxwap/hyperliquid/api/subscription/clearinghouseState', () => ({
+  clearinghouseState: sdkMocks.clearinghouseState,
+}));
+vi.mock('@bloxwap/hyperliquid/api/subscription/allMids', () => ({
+  allMids: sdkMocks.allMids,
+}));
+vi.mock('@bloxwap/hyperliquid/api/subscription/l2Book', () => ({
+  l2Book: sdkMocks.l2Book,
 }));
 
 vi.mock('../src/core/http.js', () => ({
@@ -70,36 +80,47 @@ afterEach(async () => {
   sdkMocks.transportOptions = null;
   sdkMocks.events = new EventTarget();
   sdkMocks.close.mockClear();
-  sdkMocks.wsCtor.mockClear();
   sdkMocks.hlInfo.mockReset();
   sdkMocks.unsubscribe.mockClear();
-  sdkMocks.subscribeCalls = [];
+  sdkMocks.subscribeCalls.length = 0;
+  sdkMocks.userEvents.mockClear();
+  sdkMocks.userFills.mockClear();
+  sdkMocks.orderUpdates.mockClear();
+  sdkMocks.clearinghouseState.mockClear();
+  sdkMocks.allMids.mockClear();
+  sdkMocks.l2Book.mockClear();
   while (tempDirs.length) {
     await rm(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
 
 describe('runner/subscriptions sdkBackend and startSubscriptions coverage', () => {
-  test('sdkBackend wires transport, webSocketFactory, subscribe, onState, close, and gap pagination/errors', async () => {
+  test('sdkBackend wires transport, subscribe subpaths, onState, close, and gap pagination/errors', async () => {
     const config = migrate({
       network: 'testnet',
       masterAddress: '0x' + 'e'.repeat(40),
     });
     const backend = sdkBackend(config);
-    expect(sdkMocks.transportOptions?.isTestnet).toBe(true);
-    expect(sdkMocks.transportOptions?.resubscribe).toBe(true);
+    expect(sdkMocks.transportOptions).toEqual({
+      isTestnet: true,
+      resubscribe: true,
+    });
 
-    // webSocketFactory invokes ws constructor
-    sdkMocks.transportOptions?.webSocketFactory?.('wss://hl.example', ['v1']);
-    expect(sdkMocks.wsCtor).toHaveBeenCalledWith('wss://hl.example', ['v1']);
-
-    // subscribe delegates to SubscriptionClient method
-    const sub = await backend.subscribe('userFills', { user: config.masterAddress }, () => {});
+    // subscribe delegates to subscription subpath function
+    const sub = await backend.subscribe(
+      'userFills',
+      { user: config.masterAddress },
+      () => {},
+    );
     expect(sdkMocks.subscribeCalls).toEqual([
       { type: 'userFills', params: { user: config.masterAddress } },
     ]);
     await sub.unsubscribe();
     expect(sdkMocks.unsubscribe).toHaveBeenCalledTimes(1);
+
+    expect(() => backend.subscribe('unknown', {}, () => {})).toThrow(
+      'Unsupported subscription: unknown',
+    );
 
     // onState relays connectionstatechange event detail
     const states: string[] = [];
@@ -166,19 +187,22 @@ describe('runner/subscriptions sdkBackend and startSubscriptions coverage', () =
       dir,
     );
     const emitted: unknown[] = [];
-    const subs = await startSubscriptions(runner, async (type, data) => {
-      emitted.push({ type, data });
-    });
-    expect(subs.state).toBe('connecting');
-    expect(sdkMocks.subscribeCalls.map((c) => c.type)).toEqual([
-      'userEvents',
-      'userFills',
-      'orderUpdates',
-      'clearinghouseState',
-      'allMids',
-      'l2Book',
-    ]);
-    await runner.shutdown();
+    try {
+      const subs = await startSubscriptions(runner, async (type, data) => {
+        emitted.push({ type, data });
+      });
+      expect(subs.state).toBe('connecting');
+      expect(sdkMocks.subscribeCalls.map((c) => c.type)).toEqual([
+        'userEvents',
+        'userFills',
+        'orderUpdates',
+        'clearinghouseState',
+        'allMids',
+        'l2Book',
+      ]);
+    } finally {
+      await runner.shutdown();
+    }
     expect(sdkMocks.close).toHaveBeenCalledTimes(1);
   });
 });

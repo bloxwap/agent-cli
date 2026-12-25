@@ -109,13 +109,15 @@ export async function submitApproval(
       s: '0x' + signature.slice(66, 130),
       v,
     },
-  })) as { status: string; response: unknown };
-  if (response.status !== 'ok') {
+  })) as { status?: unknown; response?: unknown } | null;
+  if (!response || typeof response !== 'object' || response.status !== 'ok') {
     const actionType = String(pending.action.type ?? 'approval');
     const rejection =
-      typeof response.response === 'string'
-        ? response.response
-        : (JSON.stringify(response.response) ?? 'Unknown rejection');
+      response && typeof response === 'object'
+        ? typeof response.response === 'string'
+          ? response.response
+          : (JSON.stringify(response.response) ?? 'Unknown rejection')
+        : 'Unknown rejection';
     const nonceRejected = /nonce/i.test(rejection);
     throw new AgentCliError(
       'UPSTREAM_ERROR',
@@ -155,12 +157,15 @@ export function approvalFingerprint(value: Approval) {
   });
 }
 export function validateApproval(network: Config['network'], value: Approval) {
-  approvalSchema.parse(value);
+  const parsed = approvalSchema.safeParse(value);
+  if (!parsed.success)
+    throw new AgentCliError('CONFIG_INVALID', 'Invalid approval payload');
   const { type, nonce, hyperliquidChain, signatureChainId, ...fields } =
     value.action;
   if (
     (type !== 'approveAgent' && type !== 'approveBuilderFee') ||
     !Number.isSafeInteger(nonce) ||
+    (nonce as number) < 0 ||
     hyperliquidChain !== (network === 'mainnet' ? 'Mainnet' : 'Testnet') ||
     signatureChainId !== '0xa4b1'
   )
@@ -188,9 +193,12 @@ export async function resolvePendingApproval(
       try {
         const stored = JSON.parse(
           await readFile(path, 'utf8'),
-        ) as PendingApproval;
-        if (stored.approval) validateApproval(network, stored.approval);
+        ) as PendingApproval | null;
+        if (stored && typeof stored === 'object' && stored.approval)
+          validateApproval(network, stored.approval);
         if (
+          stored &&
+          typeof stored === 'object' &&
           stored.approval &&
           isFreshApproval(stored.createdAt, now) &&
           stored.expiresAt === stored.createdAt + APPROVAL_MAX_AGE_MS &&
@@ -225,7 +233,14 @@ export async function submitFreshApproval(
   refresh: () => Promise<Approval>,
 ) {
   return withFileLock(path + '.lock', async () => {
-    const current = JSON.parse(await readFile(path, 'utf8')) as PendingApproval;
+    let current: PendingApproval;
+    try {
+      current = JSON.parse(await readFile(path, 'utf8')) as PendingApproval;
+    } catch {
+      throw new AgentCliError('CONFIG_INVALID', 'Invalid pending approval', {
+        path,
+      });
+    }
     if (JSON.stringify(current) !== JSON.stringify(pending))
       throw new AgentCliError(
         'CONFIG_INVALID',

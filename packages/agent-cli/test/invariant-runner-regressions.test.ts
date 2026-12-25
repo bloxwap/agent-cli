@@ -1,4 +1,5 @@
-import { test, expect } from 'vitest';
+import { test, expect, vi } from 'vitest';
+import { Socket } from 'node:net';
 import { join } from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { stateDir, migrate } from '../src/core/config.js';
@@ -61,29 +62,57 @@ test('a disconnected RPC caller does not cancel an already accepted command', as
   const dir = join(stateDir(), 'late');
   await mkdir(dir, { recursive: true });
   const runner = new Runner(migrate({}), dir);
+  let entered!: () => void;
   let release!: () => void;
+  let finished!: () => void;
+  const started = new Promise<void>((r) => (entered = r));
   const block = new Promise<void>((r) => (release = r));
+  const completed = new Promise<void>((r) => (finished = r));
   let mutated = false;
   await rpcServer(runner, { pretty: false }, async () => {
+    entered();
     await block;
     mutated = true;
+    finished();
     return {};
   });
+  const origSetTimeout = Socket.prototype.setTimeout;
+  let triggerTimeout: (() => void) | undefined;
+  const timeoutSpy = vi
+    .spyOn(Socket.prototype, 'setTimeout')
+    .mockImplementation(function (
+      this: Socket,
+      ms: number,
+      cb?: () => void,
+    ) {
+      if (ms === 5_000 && cb) triggerTimeout = cb;
+      return origSetTimeout.call(this, ms, cb);
+    });
   try {
-    await expect(
-      rpcCall(
-        'order',
-        {},
-        socketPath(dir, runner.ipcSecret),
-        15,
-        rpcAuth(runner),
-      ),
-    ).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+    const call = rpcCall(
+      'order',
+      {},
+      socketPath(dir, runner.ipcSecret),
+      5_000,
+      rpcAuth(runner),
+    );
+    const callRejected = expect(call).rejects.toMatchObject({
+      code: 'NETWORK_ERROR',
+    });
+    await Promise.race([
+      started,
+      call.then(() => {
+        throw new Error('returned early');
+      }),
+    ]);
+    triggerTimeout!();
+    await callRejected;
     expect(mutated).toBe(false);
     release();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await completed;
     expect(mutated).toBe(true);
   } finally {
+    timeoutSpy.mockRestore();
     release();
     await runner.shutdown();
   }
@@ -141,13 +170,17 @@ test('RPC bounds queued work and remains responsive to health checks', async () 
   const runner = new Runner(migrate({}), dir);
   let release!: () => void,
     entered!: () => void,
+    firstDone!: () => void,
     executed = 0;
   const block = new Promise<void>((r) => (release = r)),
-    started = new Promise<void>((r) => (entered = r));
-  await rpcServer(runner, { pretty: false }, async () => {
+    started = new Promise<void>((r) => (entered = r)),
+    firstCompleted = new Promise<void>((r) => (firstDone = r));
+  await rpcServer(runner, { pretty: false }, async (name) => {
+    if (name === 'balance') return {};
     executed++;
     entered();
     await block;
+    if (executed === 1) firstDone();
     return {};
   });
   const socket = createConnection(socketPath(dir, runner.ipcSecret));
@@ -176,12 +209,13 @@ test('RPC bounds queued work and remains responsive to health checks', async () 
     });
     socket.write(signedStatus(0) + '\n');
     await started;
+    const socketClosed = new Promise<void>((r) => socket.once('close', r));
     socket.write(
       Array.from({ length: 200 }, (_, i) => signedStatus(i + 1) + '\n').join(
         '',
       ),
     );
-    await new Promise((r) => setTimeout(r, 30));
+    await socketClosed;
     expect(
       await rpcCall(
         'runner.ping',
@@ -194,7 +228,17 @@ test('RPC bounds queued work and remains responsive to health checks', async () 
       pid: runner.info.pid,
     });
     release();
-    await new Promise((r) => setTimeout(r, 100));
+    await firstCompleted;
+    // Allow request 0's `.finally()` to decrement `queued` below MAX_QUEUED_REQUESTS before fencing.
+    await new Promise<void>((r) => setImmediate(r));
+    await rpcCall(
+      'balance',
+      {},
+      socketPath(dir, runner.ipcSecret),
+      15_000,
+      rpcAuth(runner),
+    );
+    expect(executed).toBeGreaterThan(1);
     expect(executed).toBeLessThanOrEqual(64);
   } finally {
     release();

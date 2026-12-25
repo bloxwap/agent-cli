@@ -1,4 +1,3 @@
-import { collateralBalance } from '../core/account.js';
 import { runnerHealth } from '../runner/health.js';
 import { z } from 'zod';
 import { register, type Context } from '../core/router.js';
@@ -48,28 +47,58 @@ export interface OpenOrder {
   tif?: 'Gtc' | 'Ioc' | 'Alo';
 }
 export function accountBalance(state: AccountState) {
+  if (
+    !state ||
+    typeof state !== 'object' ||
+    !state.marginSummary ||
+    typeof state.marginSummary !== 'object' ||
+    typeof state.marginSummary.accountValue !== 'string' ||
+    typeof state.marginSummary.totalMarginUsed !== 'string' ||
+    typeof state.withdrawable !== 'string'
+  )
+    throw new AgentCliError('UPSTREAM_ERROR', 'Invalid account state');
+  let accountValueUnits: bigint;
+  try {
+    accountValueUnits = parseUsdc(state.marginSummary.accountValue, 18) / 10n ** 10n;
+  } catch {
+    throw new AgentCliError('UPSTREAM_ERROR', 'Invalid account state');
+  }
   return {
     accountValue: state.marginSummary.accountValue,
-    accountValueUnits: (
-      parseUsdc(state.marginSummary.accountValue, 18) /
-      10n ** 10n
-    ).toString(),
+    accountValueUnits: accountValueUnits.toString(),
     withdrawable: state.withdrawable,
     marginUsed: state.marginSummary.totalMarginUsed,
   };
 }
 export function positions(state: AccountState) {
-  return state.assetPositions.map(({ position: p }) => ({
-    coin: p.coin,
-    size: p.szi,
-    entryPrice: p.entryPx,
-    unrealizedPnl: p.unrealizedPnl,
-    liquidationPrice: p.liquidationPx,
-    leverage: String(p.leverage.value),
-    marginMode: p.leverage.type,
-  }));
+  if (!state || typeof state !== 'object' || !Array.isArray(state.assetPositions))
+    throw new AgentCliError('UPSTREAM_ERROR', 'Invalid account positions');
+  return state.assetPositions.map((entry) => {
+    const p =
+      entry && typeof entry === 'object' ? entry.position : undefined;
+    if (
+      !p ||
+      typeof p !== 'object' ||
+      typeof p.coin !== 'string' ||
+      typeof p.szi !== 'string' ||
+      !p.leverage ||
+      typeof p.leverage !== 'object'
+    )
+      throw new AgentCliError('UPSTREAM_ERROR', 'Invalid account positions');
+    return {
+      coin: p.coin,
+      size: p.szi,
+      entryPrice: p.entryPx,
+      unrealizedPnl: p.unrealizedPnl,
+      liquidationPrice: p.liquidationPx,
+      leverage: String(p.leverage.value),
+      marginMode: p.leverage.type,
+    };
+  });
 }
 export function expiryStatus(config: Config, now = Date.now()) {
+  if (!Number.isFinite(now))
+    throw new AgentCliError('CONFIG_INVALID', 'Invalid clock timestamp');
   const days =
     config.agentExpiry === undefined
       ? null
@@ -166,19 +195,21 @@ export async function readCommand(name: string, config: Config) {
         : Promise.resolve(0),
       runnerHealth(),
     ]);
-    const deposits = await pollDeposits(
-      config.network,
-      config.masterAddress,
-      collateralBalance(state),
-    );
+    const deposits = await pollDeposits(config.network, config.masterAddress);
     return {
       balance: accountBalance(state),
       positions: positions(state),
       agent: {
         address: config.agentAddress,
-        approved: agents.some(
-          (a) => a.address.toLowerCase() === config.agentAddress?.toLowerCase(),
-        ),
+        approved:
+          Array.isArray(agents) &&
+          agents.some(
+            (a) =>
+              a &&
+              typeof a === 'object' &&
+              typeof a.address === 'string' &&
+              a.address.toLowerCase() === config.agentAddress?.toLowerCase(),
+          ),
         revoked: config.revoked,
         ...expiryStatus(config),
       },

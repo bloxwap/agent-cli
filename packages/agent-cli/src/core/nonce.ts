@@ -21,7 +21,12 @@ export async function nextNonce(
     }
     if (!Number.isSafeInteger(previous) || previous < 0)
       throw new AgentCliError('CONFIG_INVALID', 'Invalid nonce state');
-    const nonce = Math.max(now(), previous + 1);
+    const current = now();
+    if (!Number.isSafeInteger(current) || current < 0)
+      throw new AgentCliError('INTERNAL', 'Invalid nonce generated');
+    const nonce = Math.max(current, previous + 1);
+    if (!Number.isSafeInteger(nonce) || nonce <= previous)
+      throw new AgentCliError('INTERNAL', 'Invalid nonce generated');
     await atomicWrite(path, JSON.stringify(nonce));
     return nonce;
   });

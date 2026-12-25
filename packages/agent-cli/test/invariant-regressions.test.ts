@@ -80,7 +80,6 @@ const deposit = (extra: Partial<Deposit> = {}): Deposit => ({
   quote: quoteFixture,
   expiresAt: Date.now() + 60000,
   state: 'awaiting_funds',
-  baseline: '0',
   createdAt: Date.now() - 1000,
   completedSteps: [],
   ...extra,
@@ -107,6 +106,7 @@ const fill = (extra = {}) => ({
   ...extra,
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.stubGlobal('fetch', async () => {
     throw new Error('Unmocked network');
@@ -145,13 +145,13 @@ test('a pending deposit reuses its own attributed credit when Relay succeeds', a
       },
     ],
   };
-  await pollDeposits('testnet', master, '1', options);
+  await pollDeposits('testnet', master, options);
   expect((await readDeposits(p))[0]).toMatchObject({
     state: 'pending',
     ledgerHash: 'credit',
   });
   relayStatus = 'success';
-  await pollDeposits('testnet', master, '1', options);
+  await pollDeposits('testnet', master, options);
   expect((await readDeposits(p))[0].state).toBe('settled');
 });
 
@@ -209,7 +209,6 @@ test('cached quote requests include origin decimals and are revalidated', async 
   const options = {
     path: p,
     relay,
-    baseline: async () => '0',
     qr: async () => ({ qrAscii: null, qrPath: null }),
   };
   await fund(
@@ -407,7 +406,11 @@ test('paper archive keeps advancing beyond the 500-trade display buffer', async 
   await writeFile(store.statePath, JSON.stringify(full));
   await store.update((state) => applyFill(state, fill()));
   expect((await store.load()).trades.at(-1)?.tid).toBe(501);
-  expect((await store.readTrades()).at(-1)?.tid).toBe(501);
+  const archivedTrades = (await readFile(store.tradesPath, 'utf8'))
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { tid: number });
+  expect(archivedTrades.at(-1)?.tid).toBe(501);
   expect((await store.load()).trades).toHaveLength(500);
 });
 
@@ -517,20 +520,26 @@ test('paper fractional fees remain readable as exact account units', () => {
 });
 
 test('paper risk path persists its UTC-day rollover', async () => {
-  const store = new PaperStore(path());
-  await store.reset(10000);
-  await store.update((state) => {
-    state.dayStartAt = Date.now() - 3 * 86400000;
-    state.balance = '9900';
-    state.realizedPnl = '-100';
-  });
-  expect(
-    await paperTradingServices(migrate({ mode: 'paper' }), store, data)
-      .dailyLoss!(),
-  ).toBe('0');
-  expect((await store.load()).dayStartAt).toBe(
-    Math.floor(Date.now() / 86400000) * 86400000,
-  );
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(Date.UTC(2026, 5, 15, 12, 0, 0));
+  try {
+    const store = new PaperStore(path());
+    await store.reset(10000);
+    await store.update((state) => {
+      state.dayStartAt = Date.now() - 3 * 86400000;
+      state.balance = '9900';
+      state.realizedPnl = '-100';
+    });
+    expect(
+      await paperTradingServices(migrate({ mode: 'paper' }), store, data)
+        .dailyLoss!(),
+    ).toBe('0');
+    expect((await store.load()).dayStartAt).toBe(
+      Math.floor(Date.now() / 86400000) * 86400000,
+    );
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test('direct paper exchange fills have durable events', async () => {

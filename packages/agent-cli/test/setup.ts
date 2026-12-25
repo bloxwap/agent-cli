@@ -1,9 +1,20 @@
 import { afterAll, beforeAll, vi } from 'vitest';
 import { mkdir, rm } from 'node:fs/promises';
-const testHome = vi.hoisted(() => {
-  const root = process.env.RUNNER_TEMP || '/tmp';
+import { recordRealFetch, unmockedFetch } from './test-helpers.js';
+const testHome = await vi.hoisted(async () => {
+  const [{ existsSync, mkdtempSync }, { join }] = await Promise.all([
+    import('node:fs'),
+    import('node:path'),
+  ]);
+  const runnerTemp = process.env.RUNNER_TEMP;
+  const root =
+    process.platform === 'win32'
+      ? runnerTemp || process.env.TEMP || process.env.TMP || '.'
+      : runnerTemp && runnerTemp.length <= 40 && existsSync(runnerTemp)
+        ? runnerTemp
+        : '/tmp';
   // Keep testHome short so nested Unix domain sockets stay well below macOS's 104-byte sun_path limit.
-  return `${root}/bw-${process.pid}-${Math.random().toString(16).slice(2, 10)}`;
+  return mkdtempSync(join(root, 'bw-'));
 });
 vi.mock('node:os', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:os')>()),
@@ -16,6 +27,5 @@ afterAll(async () => {
   await rm(testHome, { recursive: true, force: true });
 });
 // Explicit service fixtures may replace this stub; accidental unit-test network fails.
-vi.stubGlobal('fetch', async () => {
-  throw new Error('Unit test attempted an unmocked network request');
-});
+recordRealFetch(globalThis.fetch);
+vi.stubGlobal('fetch', unmockedFetch);

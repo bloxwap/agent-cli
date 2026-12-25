@@ -34,7 +34,9 @@ test('Rosetta wraps the darwin-x64 binary with arch -x86_64', () => {
 });
 
 test('native invocation runs the binary directly', () => {
-  expect(smokeInvocation('/opt/agent-cli-darwin-arm64', ['--help'])).toEqual({
+  expect(
+    smokeInvocation('/opt/agent-cli-darwin-arm64', ['--help'], {}),
+  ).toEqual({
     file: '/opt/agent-cli-darwin-arm64',
     argv: ['--help'],
   });

@@ -1,8 +1,19 @@
 # Command reference
 
-Generated from `agent-cli schema <command>`. Do not edit by hand.
+Generated from `agent-cli --help` and `agent-cli schema COMMAND`. Do not edit by hand.
 
-Global flags: `--config PATH`, `--network mainnet|testnet`, `--pretty`, `--json OBJECT`, `--paper`, `--live`.
+Global flags: `--config PATH`, `--network mainnet|testnet`, `--pretty`, `--json OBJECT`, `--paper`, `--live`, `--direct`. Inputs accept flags, JSON arguments, or a JSON object on stdin. Unknown object fields are rejected.
+
+## Help and schema
+
+```sh
+agent-cli --help
+agent-cli schema order
+agent-cli schema --all
+```
+
+Help lists registered commands and global flags. `schema COMMAND` returns that command's input and success/failure output schemas without calling a service; `schema --all` emits every command schema in one response.
+
 ## config
 
 Get, set or validate local configuration
@@ -193,10 +204,19 @@ Register your own agent key and emit resumable master-wallet approvals
                 "type": "boolean"
               },
               "approvals": {},
+              "approvalExpiresAt": {
+                "type": "number"
+              },
               "deeplink": {
                 "type": "string"
               },
               "qrAscii": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "qrPath": {
                 "type": [
                   "string",
                   "null"
@@ -474,135 +494,6 @@ Quote funding with address, QR and transparent fees
 }
 ```
 
-## deposit
-
-Resume deposit steps or submit a master-wallet signature
-
-```json
-{
-  "input": {
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "type": "object",
-    "properties": {
-      "depositId": {
-        "type": "string"
-      },
-      "stepId": {
-        "type": "string"
-      },
-      "signature": {
-        "type": "string"
-      },
-      "abandon": {
-        "default": false,
-        "type": "boolean"
-      }
-    },
-    "required": [
-      "depositId",
-      "abandon"
-    ],
-    "additionalProperties": false
-  },
-  "output": {
-    "oneOf": [
-      {
-        "type": "object",
-        "required": [
-          "ok",
-          "data",
-          "mode",
-          "paper"
-        ],
-        "properties": {
-          "ok": {
-            "const": true
-          },
-          "data": {
-            "type": "object",
-            "properties": {
-              "depositId": {
-                "type": "string"
-              },
-              "steps": {
-                "type": "array",
-                "items": {}
-              },
-              "complete": {
-                "type": "boolean"
-              }
-            },
-            "required": []
-          },
-          "mode": {
-            "enum": [
-              "live",
-              "paper"
-            ]
-          },
-          "paper": {
-            "type": "boolean"
-          }
-        }
-      },
-      {
-        "type": "object",
-        "required": [
-          "ok",
-          "code",
-          "message",
-          "retryable",
-          "details",
-          "mode",
-          "paper"
-        ],
-        "properties": {
-          "ok": {
-            "const": false
-          },
-          "code": {
-            "enum": [
-              "INSUFFICIENT_MARGIN",
-              "POLICY_REJECTED",
-              "AGENT_EXPIRED",
-              "AGENT_NOT_APPROVED",
-              "DEPOSIT_PENDING",
-              "NONCE_COLLISION",
-              "RATE_LIMIT",
-              "INVALID_SIZE",
-              "INVALID_PRICE",
-              "UNKNOWN_MARKET",
-              "ORDER_NOT_FOUND",
-              "RUNNER_NOT_RUNNING",
-              "CONFIG_INVALID",
-              "NETWORK_ERROR",
-              "UPSTREAM_ERROR",
-              "INTERNAL"
-            ]
-          },
-          "message": {
-            "type": "string"
-          },
-          "retryable": {
-            "type": "boolean"
-          },
-          "details": {},
-          "mode": {
-            "enum": [
-              "live",
-              "paper"
-            ]
-          },
-          "paper": {
-            "type": "boolean"
-          }
-        }
-      }
-    ]
-  }
-}
-```
-
 ## status
 
 Read account status
@@ -612,7 +503,24 @@ Read account status
   "input": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
-    "properties": {},
+    "properties": {
+      "offset": {
+        "default": 0,
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "limit": {
+        "default": 200,
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000
+      }
+    },
+    "required": [
+      "offset",
+      "limit"
+    ],
     "additionalProperties": false
   },
   "output": {
@@ -754,6 +662,18 @@ Read account status
               "approvedMaxBuilderFee": {
                 "type": "string"
               },
+              "mode": {
+                "enum": [
+                  "live",
+                  "paper"
+                ]
+              },
+              "dataNetwork": {
+                "enum": [
+                  "mainnet"
+                ]
+              },
+              "paper": {},
               "runner": {
                 "type": [
                   "object",
@@ -764,9 +684,7 @@ Read account status
             "required": [
               "balance",
               "positions",
-              "agent",
               "deposits",
-              "approvedMaxBuilderFee",
               "runner"
             ]
           },
@@ -848,7 +766,24 @@ Read account balance
   "input": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
-    "properties": {},
+    "properties": {
+      "offset": {
+        "default": 0,
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "limit": {
+        "default": 200,
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000
+      }
+    },
+    "required": [
+      "offset",
+      "limit"
+    ],
     "additionalProperties": false
   },
   "output": {
@@ -966,7 +901,24 @@ Read account positions
   "input": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
-    "properties": {},
+    "properties": {
+      "offset": {
+        "default": 0,
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "limit": {
+        "default": 200,
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000
+      }
+    },
+    "required": [
+      "offset",
+      "limit"
+    ],
     "additionalProperties": false
   },
   "output": {
@@ -1101,7 +1053,24 @@ Read account orders
   "input": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
-    "properties": {},
+    "properties": {
+      "offset": {
+        "default": 0,
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "limit": {
+        "default": 200,
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000
+      }
+    },
+    "required": [
+      "offset",
+      "limit"
+    ],
     "additionalProperties": false
   },
   "output": {
@@ -1153,6 +1122,141 @@ Read account orders
                 "side"
               ]
             }
+          },
+          "mode": {
+            "enum": [
+              "live",
+              "paper"
+            ]
+          },
+          "paper": {
+            "type": "boolean"
+          }
+        }
+      },
+      {
+        "type": "object",
+        "required": [
+          "ok",
+          "code",
+          "message",
+          "retryable",
+          "details",
+          "mode",
+          "paper"
+        ],
+        "properties": {
+          "ok": {
+            "const": false
+          },
+          "code": {
+            "enum": [
+              "INSUFFICIENT_MARGIN",
+              "POLICY_REJECTED",
+              "AGENT_EXPIRED",
+              "AGENT_NOT_APPROVED",
+              "DEPOSIT_PENDING",
+              "NONCE_COLLISION",
+              "RATE_LIMIT",
+              "INVALID_SIZE",
+              "INVALID_PRICE",
+              "UNKNOWN_MARKET",
+              "ORDER_NOT_FOUND",
+              "RUNNER_NOT_RUNNING",
+              "CONFIG_INVALID",
+              "NETWORK_ERROR",
+              "UPSTREAM_ERROR",
+              "INTERNAL"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "retryable": {
+            "type": "boolean"
+          },
+          "details": {},
+          "mode": {
+            "enum": [
+              "live",
+              "paper"
+            ]
+          },
+          "paper": {
+            "type": "boolean"
+          }
+        }
+      }
+    ]
+  }
+}
+```
+
+## deposit
+
+Resume deposit steps or submit a master-wallet signature
+
+```json
+{
+  "input": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "depositId": {
+        "type": "string"
+      },
+      "stepId": {
+        "type": "string"
+      },
+      "signature": {
+        "type": "string"
+      },
+      "abandon": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "depositId",
+      "abandon"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "oneOf": [
+      {
+        "type": "object",
+        "required": [
+          "ok",
+          "data",
+          "mode",
+          "paper"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "depositId": {
+                "type": "string"
+              },
+              "steps": {
+                "type": "array",
+                "items": {}
+              },
+              "complete": {
+                "type": "boolean"
+              },
+              "state": {
+                "type": "string"
+              },
+              "reconciled": {
+                "type": "boolean"
+              }
+            },
+            "required": []
           },
           "mode": {
             "enum": [
@@ -1329,6 +1433,9 @@ Place limit, IOC market or TP/SL order
               },
               "cloid": {
                 "type": "string"
+              },
+              "idempotent": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -1583,6 +1690,8 @@ Modify price/size of single or batch resting orders
         "type": "string"
       },
       "modifications": {
+        "minItems": 1,
+        "maxItems": 100,
         "type": "array",
         "items": {
           "type": "object",
@@ -1912,6 +2021,24 @@ Start persistent signing runner (foreground or detach)
               },
               "paper": {
                 "type": "boolean"
+              },
+              "mode": {
+                "enum": [
+                  "live",
+                  "paper"
+                ]
+              },
+              "status": {
+                "type": "string"
+              },
+              "account": {
+                "type": "string"
+              },
+              "configPath": {
+                "type": "string"
+              },
+              "token": {
+                "type": "string"
               }
             },
             "required": [
@@ -2000,6 +2127,16 @@ Replay or follow JSON-line runner events
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
     "properties": {
+      "limit": {
+        "default": 200,
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000
+      },
+      "allScopes": {
+        "default": false,
+        "type": "boolean"
+      },
       "follow": {
         "default": false,
         "type": "boolean"
@@ -2029,6 +2166,8 @@ Replay or follow JSON-line runner events
       }
     },
     "required": [
+      "limit",
+      "allScopes",
       "follow",
       "since",
       "types"
@@ -2057,6 +2196,12 @@ Replay or follow JSON-line runner events
                 "seq": {
                   "type": "integer",
                   "minimum": 1
+                },
+                "eventId": {
+                  "type": "string"
+                },
+                "scope": {
+                  "type": "string"
                 },
                 "timestamp": {
                   "type": "string",
@@ -2350,7 +2495,13 @@ Approve new agent, hot-swap signer, then revoke old agent
                 "type": "boolean"
               },
               "approval": {},
-              "revokeApproval": {}
+              "approvalExpiresAt": {
+                "type": "number"
+              },
+              "revokeApproval": {},
+              "revokeExpiresAt": {
+                "type": "number"
+              }
             },
             "required": [
               "oldAgent",
@@ -2486,7 +2637,10 @@ Disable local agent and prepare master-signed exchange revocation
               "requiresSignature": {
                 "type": "boolean"
               },
-              "approval": {}
+              "approval": {},
+              "expiresAt": {
+                "type": "number"
+              }
             },
             "required": [
               "agentAddress",
@@ -2575,6 +2729,22 @@ Verify and query the hash-chained trading audit
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
     "properties": {
+      "since": {
+        "default": 0,
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "limit": {
+        "default": 200,
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000
+      },
+      "allScopes": {
+        "default": false,
+        "type": "boolean"
+      },
       "intent": {
         "type": "string"
       },
@@ -2585,6 +2755,11 @@ Verify and query the hash-chained trading audit
         "type": "string"
       }
     },
+    "required": [
+      "since",
+      "limit",
+      "allScopes"
+    ],
     "additionalProperties": false
   },
   "output": {
@@ -2625,6 +2800,18 @@ Verify and query the hash-chained trading audit
                   "type": "string"
                 },
                 "data": {},
+                "mode": {
+                  "enum": [
+                    "live",
+                    "paper"
+                  ]
+                },
+                "scope": {
+                  "type": "string"
+                },
+                "eventId": {
+                  "type": "string"
+                },
                 "previousHash": {
                   "type": "string"
                 },

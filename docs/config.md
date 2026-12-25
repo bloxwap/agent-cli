@@ -8,6 +8,10 @@ Unknown versions fail closed. Writes use a private temporary file and atomic ren
 `BLOXWAP_NETWORK`, `BLOXWAP_MODE`, `BLOXWAP_LOG_LEVEL` and
 `BLOXWAP_MASTER_ADDRESS` override stored values in commands. `config get` shows
 persisted values; `config validate` validates them without overrides.
+Runtime runner IPC overrides: `BLOXWAP_DIRECT=1` forces direct mode, bypassing
+runner IPC completely (equivalent to `--direct`); `BLOXWAP_ALLOW_WINDOWS_PIPE=1`
+explicitly opts into Windows named-pipe runner startup on trusted single-user
+hosts (otherwise Windows runner startup fails closed with `POLICY_REJECTED`).
 No wallet or credentials are bundled: bring your own agent wallet. Set
 `eoaKeyRef` to an `env:` reference such as `env:BLOXWAP_EOA_KEY` or a private
 `file:/absolute/private/path` reference. The referenced key must belong to a
@@ -44,3 +48,28 @@ CODE` or `BLOXWAP_REFERRAL_CODE`. After agent approval, `init` submits Hyperliqu
 exchange's referral fee discount without adding a Bloxwap builder fee. Existing
 referrals are left unchanged; re-run `init` on an approved account to apply the
 configured code.
+
+## Defaults and limits
+
+The default network is `testnet`, `agentName` is `bloxwap` (up to 16 characters,
+used when approving Hyperliquid agents), `logLevel` is `info`, and `runnerFallback` is
+`true`. `allowedMarkets` defaults to an empty list (no market allowlist). Local
+risk limits are optional until configured:
+
+```sh
+agent-cli config set allowedMarkets '["BTC","ETH"]'
+agent-cli config set limits.maxNotional 100
+agent-cli config set limits.maxPositionNotional 500
+agent-cli config set limits.maxOrderSize 0.01
+agent-cli config set limits.maxLeverage 5
+agent-cli config set limits.dailyLoss 20
+agent-cli config set limits.maxOpenOrders 3
+agent-cli config validate
+```
+
+Limits are local checks; no remote service inspects an action hash. Agent
+expiry must be within 180 days; warning thresholds default to 14, 3, and 1 days.
+Use `config get` to inspect the current persisted configuration.
+
+`--config` changes the config file only. Logs, events, audit, nonce and runner state
+remain in `~/.bloxwap`, including `run.sock`, `events.jsonl`, and `audit.jsonl`.

@@ -104,7 +104,7 @@ function exactKeys(value, keys) {
 
 // Validate the actual action and its canonical EIP-712 representation before
 // asking any wallet to sign. This adapter can never sign trades or withdrawals.
-export function validateTestnetApproval(approval) {
+function validateTestnetApproval(approval) {
   try {
     if (!exactKeys(approval, ['action', 'typedData'])) throw new Error();
     const { action, typedData } = approval;

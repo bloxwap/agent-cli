@@ -28,7 +28,6 @@ import {
 } from '../src/core/operations.js';
 import { ensureReferral } from '../src/core/referral.js';
 import { requestContext } from '../src/core/request-context.js';
-import { retry } from '../src/core/retry.js';
 import { evaluateRisk } from '../src/core/risk.js';
 import { commands, dispatch, register, schemas } from '../src/core/router.js';
 import {
@@ -486,31 +485,8 @@ describe('core/referral coverage', () => {
   });
 });
 
-describe('core/retry coverage', () => {
-  test('validates attempts and exercises default baseMs, random, and sleep callbacks', async () => {
-    await expect(retry(async () => 1, { attempts: 0 })).rejects.toThrow(
-      RangeError,
-    );
-    await expect(retry(async () => 1, { attempts: 1.5 })).rejects.toThrow(
-      RangeError,
-    );
-
-    let calls = 0;
-    const value = await retry(
-      async () => {
-        calls++;
-        if (calls === 1) throw new AgentCliError('NETWORK_ERROR', 'transient');
-        return 'ok';
-      },
-      { attempts: 2, maxMs: 1 },
-    );
-    expect(value).toBe('ok');
-    expect(calls).toBe(2);
-  });
-});
-
 describe('core/risk coverage', () => {
-  test('covers negative decimal parsing, unbounded maxLeverage fallback, non-positive size/price, short reduceOnly, and legacy pending sizes', () => {
+  test('covers negative decimal parsing, unbounded maxLeverage fallback, non-positive size/price, and short reduceOnly', () => {
     const baseConfig = makeConfig({
       limits: { maxPositionNotional: 100_000 },
     });
@@ -593,36 +569,6 @@ describe('core/risk coverage', () => {
           dailyLoss: '0',
           openOrders: 0,
           marketMaxLeverage: 5,
-        },
-      ).allowed,
-    ).toBe(true);
-
-    // Legacy positive pendingSize (pendingBuySize undefined)
-    expect(
-      evaluateRisk(
-        baseConfig,
-        { coin: 'BTC', size: '1', price: '100', side: 'buy', leverage: 1 },
-        {
-          positionSize: '0',
-          dailyLoss: '0',
-          openOrders: 0,
-          marketMaxLeverage: 5,
-          pendingSize: '0.5',
-        },
-      ).allowed,
-    ).toBe(true);
-
-    // Legacy negative pendingSize (pendingSellSize undefined)
-    expect(
-      evaluateRisk(
-        baseConfig,
-        { coin: 'BTC', size: '1', price: '100', side: 'sell', leverage: 1 },
-        {
-          positionSize: '0',
-          dailyLoss: '0',
-          openOrders: 0,
-          marketMaxLeverage: 5,
-          pendingSize: '-0.5',
         },
       ).allowed,
     ).toBe(true);
@@ -723,6 +669,8 @@ describe('core/router coverage', () => {
 
 describe('core/trading coverage', () => {
   test('covers tradingServices, activeRunner guards, assertApprovedNetwork, withTradeLock scope mismatch, checkRisk edge cases, exchangeAction, and dailyLoss helpers', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.UTC(2026, 5, 15, 12, 0, 0));
     const key = generatePrivateKey();
     const account = privateKeyToAccount(key);
     const masterAddress = '0x' + '4'.repeat(40);
@@ -1075,6 +1023,7 @@ describe('core/trading coverage', () => {
         message: 'Daily loss check unavailable',
       });
     } finally {
+      vi.useRealTimers();
       setActiveRunner(undefined);
       vi.stubGlobal('fetch', prevFetch);
       delete process.env[envVar];
@@ -1452,7 +1401,7 @@ describe('wallet/eoa, expiry, policy, safety, secret, and signer coverage', () =
       await writeFile(corruptPath, '{corrupt', 'utf8');
       await expect(
         expiryWarnings(dueConfig, { path: corruptPath }),
-      ).rejects.toThrow(SyntaxError);
+      ).rejects.toMatchObject({ code: 'CONFIG_INVALID' });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

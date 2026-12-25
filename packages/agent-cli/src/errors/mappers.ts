@@ -52,14 +52,35 @@ function isErrorNamed(error: unknown, name: string): boolean {
 function describe(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === 'string') return error;
-  return JSON.stringify(error) ?? 'Unknown upstream error';
+  if (error === undefined) return 'Unknown upstream error';
+  if (typeof error === 'symbol') return error.toString();
+  try {
+    const serialized = JSON.stringify(error, (_key, value) =>
+      typeof value === 'bigint' ? value.toString() : value,
+    );
+    if (serialized !== undefined) return serialized;
+  } catch {
+    // Fall through for circular structures.
+  }
+  try {
+    return Object.prototype.toString.call(error);
+  } catch {
+    return 'Unknown upstream error';
+  }
 }
 function map(error: unknown, service: string): AgentCliError {
   if (error instanceof AgentCliError) return error;
   const message = String(redact(describe(error)));
   if (isErrorNamed(error, 'HttpRateLimitError'))
     return new AgentCliError('RATE_LIMIT', message);
-  const status = (error as { status?: number } | null)?.status;
+  const rawStatus =
+    error && typeof error === 'object'
+      ? (error as { status?: unknown }).status
+      : undefined;
+  const status =
+    typeof rawStatus === 'number' && Number.isFinite(rawStatus)
+      ? rawStatus
+      : undefined;
   if (
     isErrorNamed(error, 'TransportError') &&
     (!isErrorNamed(error, 'HttpRequestError') ||

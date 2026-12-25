@@ -4,12 +4,12 @@ import { AgentCliError } from '../errors/index.js';
 // Deterministic local fill simulator for paper trading. Every function mutates
 // the passed PaperState in place and reports what happened so callers can emit
 // events; nothing here performs network or clock access unless values are passed in.
-export const PAPER_TAKER_FEE = 0.00045; // Hyperliquid base taker, 4.5 bps
-export const PAPER_MAKER_FEE = 0.00015; // Hyperliquid base maker, 1.5 bps
-export const PAPER_FUNDING_INTERVAL_MS = 3_600_000; // funding accrues hourly
+const PAPER_TAKER_FEE = 0.00045; // Hyperliquid base taker, 4.5 bps
+const PAPER_MAKER_FEE = 0.00015; // Hyperliquid base maker, 1.5 bps
+const PAPER_FUNDING_INTERVAL_MS = 3_600_000; // funding accrues hourly
 export const MAX_STATE_TRADES = 500;
 const SCALE = 10n ** 18n;
-export type Side = 'B' | 'A';
+type Side = 'B' | 'A';
 export interface BookLevel {
   px: string;
   sz: string;
@@ -18,7 +18,7 @@ export interface PaperBook {
   bids: BookLevel[]; // descending
   asks: BookLevel[]; // ascending
 }
-export interface PaperPosition {
+interface PaperPosition {
   coin: string;
   size: string; // signed decimal
   entryPx: string;
@@ -90,14 +90,36 @@ const d = (value: string) => parseUsdc(value, 18);
 const f = (value: bigint) => formatUsdc(value, 18);
 const cashUnits = (value: bigint) => (value / 10n ** 10n) * 10n ** 10n;
 const abs = (value: bigint) => (value < 0n ? -value : value);
-export const builderFeeFraction = (builderFee: number) =>
+const builderFeeFraction = (builderFee: number) =>
   Math.max(0, builderFee) / 100_000; // config tenths of a bp; f=10 -> 1 bp = 0.0001
-export const tradeFeeRate = (taker: boolean, builderFee: number) =>
-  (taker ? PAPER_TAKER_FEE : PAPER_MAKER_FEE) + builderFeeFraction(builderFee);
+function assertLeverage(value: number) {
+  if (!Number.isInteger(value) || value < 1)
+    throw new AgentCliError('CONFIG_INVALID', 'Invalid paper leverage');
+}
+function assertMaxLeverage(value: number) {
+  if (!Number.isFinite(value) || value < 1)
+    throw new AgentCliError(
+      'CONFIG_INVALID',
+      'Invalid paper market max leverage',
+    );
+}
+function assertBuilderFee(value: number) {
+  if (!Number.isFinite(value) || value < 0)
+    throw new AgentCliError('CONFIG_INVALID', 'Invalid paper builder fee');
+}
+function assertTimestamp(value: number) {
+  if (!Number.isSafeInteger(value) || value < 0)
+    throw new AgentCliError('CONFIG_INVALID', 'Invalid paper timestamp');
+}
+export const tradeFeeRate = (taker: boolean, builderFee: number) => {
+  assertBuilderFee(builderFee);
+  return (taker ? PAPER_TAKER_FEE : PAPER_MAKER_FEE) + builderFeeFraction(builderFee);
+};
 export function initialPaperState(
   startingBalance: number,
   now = Date.now(),
 ): PaperState {
+  assertTimestamp(now);
   if (!Number.isFinite(startingBalance) || startingBalance <= 0)
     throw new AgentCliError(
       'CONFIG_INVALID',
@@ -138,25 +160,30 @@ export function positionOf(state: PaperState, coin: string) {
 export function leverageOf(state: PaperState, coin: string) {
   return (
     positionOf(state, coin)?.leverage ??
-    state.leverage[coin] ?? { type: 'cross' as const, value: 1 }
+    (Object.hasOwn(state.leverage, coin) ? state.leverage[coin] : undefined) ?? {
+      type: 'cross' as const,
+      value: 1,
+    }
   );
 }
-export const maintenanceRate = (maxLeverage: number) => 1 / (2 * maxLeverage);
-export function unrealizedPnl(position: PaperPosition, markPx: string) {
+const maintenanceRate = (maxLeverage: number) => 1 / (2 * maxLeverage);
+function unrealizedPnl(position: PaperPosition, markPx: string) {
   return (d(position.size) * (d(markPx) - d(position.entryPx))) / SCALE;
 }
 export function initialMargin(position: PaperPosition, markPx: string) {
+  assertLeverage(position.leverage.value);
   return (
     (abs(d(position.size)) * d(markPx)) /
     BigInt(position.leverage.value) /
     SCALE
   );
 }
-export function maintenanceMargin(
+function maintenanceMargin(
   position: PaperPosition,
   markPx: string,
   maxLeverage: number,
 ) {
+  assertMaxLeverage(maxLeverage);
   return (
     (abs(d(position.size)) *
       d(markPx) *
@@ -171,7 +198,9 @@ export function accountEquity(
 ) {
   let equity = d(state.balance);
   for (const position of state.positions) {
-    const mark = marks[position.coin];
+    const mark = Object.hasOwn(marks, position.coin)
+      ? marks[position.coin]
+      : undefined;
     if (!mark || d(mark) <= 0n)
       throw new AgentCliError(
         'POLICY_REJECTED',
@@ -186,6 +215,8 @@ export function liquidationPx(
   position: PaperPosition,
   maxLeverage: number,
 ): string | null {
+  assertLeverage(position.leverage.value);
+  assertMaxLeverage(maxLeverage);
   if (d(position.size) === 0n) return null;
   const entry = d(position.entryPx);
   const buffer = 1 / position.leverage.value - maintenanceRate(maxLeverage);
@@ -193,13 +224,13 @@ export function liquidationPx(
     d(position.size) > 0n
       ? (entry * BigInt(Math.round((1 - buffer) * 1e9))) / BigInt(1e9)
       : (entry * BigInt(Math.round((1 + buffer) * 1e9))) / BigInt(1e9);
-  return f(px);
+  return px <= 0n ? '0' : f(px);
 }
 function pushTrade(state: PaperState, trade: PaperTrade) {
   state.trades.push(trade);
   return trade;
 }
-export interface FillInput {
+interface FillInput {
   coin: string;
   side: Side;
   sz: string;
@@ -213,6 +244,8 @@ export interface FillInput {
   reduceOnly?: boolean;
 }
 export function applyFill(state: PaperState, input: FillInput): PaperTrade {
+  assertBuilderFee(input.builderFee);
+  assertTimestamp(input.now);
   let sz = d(input.sz);
   const px = d(input.px);
   if (input.reduceOnly) {
@@ -307,7 +340,7 @@ export function applyFill(state: PaperState, input: FillInput): PaperTrade {
     ...(realized !== 0n ? { realizedPnl: f(realized) } : {}),
   });
 }
-export interface WalkResult {
+interface WalkResult {
   filledSz: string;
   avgPx: string | null;
   trades: PaperTrade[];
@@ -398,6 +431,7 @@ export function assertInitialMargin(
     0n,
   );
   const leverage = leverageOf(state, coin).value;
+  assertLeverage(leverage);
   const required = (increase * d(px)) / BigInt(leverage) / SCALE + fee;
   const available = accountEquity(state, withFill) - used;
   if (available < required)
@@ -407,7 +441,7 @@ export function assertInitialMargin(
       available: f(available),
     });
 }
-export interface RestInput {
+interface RestInput {
   coin: string;
   side: Side;
   sz: string;
@@ -451,7 +485,7 @@ export function cancelOrder(state: PaperState, oid: number): PaperOrder | null {
   state.orders = state.orders.filter((o) => o.oid !== oid);
   return order;
 }
-export interface MarketTick {
+interface MarketTick {
   bestBid?: string;
   bestAsk?: string;
   lastTradePx?: string;
@@ -481,7 +515,7 @@ function triggered(
   const stopping = order.side === 'A' ? px <= trigger : px >= trigger;
   return stopping ? price : null;
 }
-export interface MatchResult {
+interface MatchResult {
   fills: PaperTrade[];
   filledOids: number[];
   cancelledOids: number[];
@@ -506,12 +540,18 @@ export function matchOrders(
     triggeredOids: [],
   };
   if (!state.orders.length) return result;
+  const positiveTick = (value: string | undefined) => {
+    if (value === undefined) return undefined;
+    const units = d(value);
+    if (units <= 0n)
+      throw new AgentCliError('UPSTREAM_ERROR', 'Market tick price must be positive');
+    return units;
+  };
   const parsed: ParsedTick = {
-    bestBid: tick.bestBid !== undefined ? d(tick.bestBid) : undefined,
-    bestAsk: tick.bestAsk !== undefined ? d(tick.bestAsk) : undefined,
-    lastTradePx:
-      tick.lastTradePx !== undefined ? d(tick.lastTradePx) : undefined,
-    markPx: tick.markPx !== undefined ? d(tick.markPx) : undefined,
+    bestBid: positiveTick(tick.bestBid),
+    bestAsk: positiveTick(tick.bestAsk),
+    lastTradePx: positiveTick(tick.lastTradePx),
+    markPx: positiveTick(tick.markPx),
   };
   for (const order of [...state.orders]) {
     if (
@@ -680,16 +720,28 @@ export function accrueFunding(
   marks: Record<string, string>,
   now: number,
 ): { coin: string; amount: string }[] {
+  assertTimestamp(now);
+  assertTimestamp(state.lastFundingAt);
   const intervals = now - state.lastFundingAt;
   if (intervals <= 0 || !state.positions.length) {
     if (intervals > 0) state.lastFundingAt = now;
     return [];
   }
   const hours = intervals / PAPER_FUNDING_INTERVAL_MS;
+  const scaledHours = Math.round(hours * 1e9);
+  if (!Number.isSafeInteger(scaledHours))
+    throw new AgentCliError(
+      'CONFIG_INVALID',
+      'Funding interval exceeds safe precision',
+    );
   const payments: { coin: string; amount: string }[] = [];
   for (const position of state.positions) {
-    const rate = fundingRates[position.coin],
-      mark = marks[position.coin];
+    const rate = Object.hasOwn(fundingRates, position.coin)
+        ? fundingRates[position.coin]
+        : undefined,
+      mark = Object.hasOwn(marks, position.coin)
+        ? marks[position.coin]
+        : undefined;
     if (rate === undefined || !mark)
       throw new AgentCliError(
         'POLICY_REJECTED',
@@ -701,9 +753,7 @@ export function accrueFunding(
     // notional * rate per elapsed hour.
     const notionalRate =
       (((d(position.size) * d(mark)) / SCALE) * d(rate)) / SCALE;
-    const cash = cashUnits(
-      (-notionalRate * BigInt(Math.round(hours * 1e9))) / BigInt(1e9),
-    );
+    const cash = cashUnits((-notionalRate * BigInt(scaledHours)) / BigInt(1e9));
     if (cash === 0n) continue;
     state.balance = f(d(state.balance) + cash);
     state.fundingPaid = f(d(state.fundingPaid) + cash);
@@ -783,6 +833,7 @@ export function rolloverDay(
   marks: Record<string, string>,
   now: number,
 ) {
+  assertTimestamp(now);
   const midnight = Math.floor(now / 86_400_000) * 86_400_000;
   if (state.dayStartAt < midnight) {
     const recentBoundary =

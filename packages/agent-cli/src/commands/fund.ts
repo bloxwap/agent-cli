@@ -1,8 +1,6 @@
-import { collateralBalance } from '../core/account.js';
 import { z } from 'zod';
 import { register } from '../core/router.js';
 import { loadConfig, type Config } from '../core/config.js';
-import { hlInfo } from '../core/http.js';
 import {
   RelayClient,
   PERPS_USDC,
@@ -32,7 +30,6 @@ export async function fund(
   dependencies: {
     relay?: RelayClient;
     path?: string;
-    baseline?: () => Promise<string>;
     qr?: typeof renderQr;
   } = {},
 ) {
@@ -83,13 +80,6 @@ export async function fund(
       throw new AgentCliError('INVALID_SIZE', 'Below minimum deposit', {
         minimum: parsed.minAmount,
       });
-    const baseline = dependencies.baseline
-      ? await dependencies.baseline()
-      : collateralBalance(
-          await hlInfo(config.network, 'clearinghouseState', {
-            user: config.masterAddress,
-          }),
-        );
     deposit = {
       id: parsed.depositId,
       network: config.network,
@@ -98,7 +88,6 @@ export async function fund(
       quote,
       expiresAt: parsed.expiresAt,
       state: 'awaiting_funds',
-      baseline,
       createdAt: Date.now(),
       completedSteps: [],
     };

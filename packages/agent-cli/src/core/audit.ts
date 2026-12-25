@@ -14,7 +14,6 @@ import {
   operationForFill,
   bindOrderIdentity,
 } from './operations.js';
-import { entryOwnsOid } from './idempotency.js';
 export interface AuditEntry {
   seq: number;
   timestamp: string;
@@ -47,19 +46,29 @@ const digest = (value: unknown) =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 async function readAuditEntries(path: string): Promise<AuditEntry[]> {
+  let content: string;
   try {
-    return (await readFile(path, 'utf8'))
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => {
-        const raw = JSON.parse(line);
-        auditSchema.parse(raw);
-        return raw as AuditEntry;
-      });
+    content = await readFile(path, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
   }
+  return content
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      try {
+        const raw = JSON.parse(line);
+        auditSchema.parse(raw);
+        return raw as AuditEntry;
+      } catch {
+        throw new AgentCliError(
+          'CONFIG_INVALID',
+          'Corrupt audit journal record',
+          { path },
+        );
+      }
+    });
 }
 
 export async function readAudit(
@@ -106,7 +115,16 @@ export class AuditStore {
       if (!this.cached || this.cached.fingerprint !== fingerprint) {
         let last: AuditEntry | undefined;
         if (repaired.tail) {
-          const parsed = auditSchema.parse(JSON.parse(repaired.tail));
+          let parsed: z.infer<typeof auditSchema>;
+          try {
+            parsed = auditSchema.parse(JSON.parse(repaired.tail));
+          } catch {
+            throw new AgentCliError(
+              'CONFIG_INVALID',
+              'Corrupt audit journal tail',
+              { path: this.path },
+            );
+          }
           const { hash, ...payload } = parsed;
           if (digest(payload) !== hash)
             throw new AgentCliError(
@@ -142,7 +160,15 @@ export class AuditStore {
           entry = await appendOnce(this.path, eventId, make, {
             skipRepair: true,
           });
-          auditSchema.parse(entry);
+          try {
+            auditSchema.parse(entry);
+          } catch {
+            throw new AgentCliError(
+              'CONFIG_INVALID',
+              'Corrupt audit journal record',
+              { path: this.path },
+            );
+          }
         } else {
           entry = await make();
           auditSchema.parse(entry);
@@ -243,37 +269,11 @@ export async function decisionAudit(data: unknown) {
   if (context.getStore())
     await auditStoreFor(context.getStore()?.mode).append('decision', data);
 }
-export function intentForFill(
-  entries: AuditEntry[],
-  fill: { oid?: unknown; cloid?: unknown },
-) {
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i];
-    if (entry.cloid && entry.cloid === fill.cloid) return entry;
-    if (
-      entry.stage === 'response' &&
-      typeof fill.oid === 'number' &&
-      entryOwnsOid(entry.data, fill.oid)
-    )
-      return entry;
-  }
-  return undefined;
-}
 export async function auditFill(fill: Record<string, unknown>, mode?: Mode) {
   const store = auditStoreFor(mode ?? context.getStore()?.mode);
   const scope =
     typeof fill.scope === 'string' ? fill.scope : context.getStore()?.scope;
-  let linked: { intentId: string; cloid?: string } | null | undefined;
-  if (scope) linked = await operationForFill(scope, fill);
-  else {
-    // Compatibility for old, unscoped journals: repair before linkage lookup.
-    linked = await withFileLock(store.path + '.lock', async () => {
-      await repairTornTail(store.path);
-      const entries = await readAuditEntries(store.path);
-      verifyAudit(entries);
-      return intentForFill(entries, fill);
-    });
-  }
+  const linked = scope ? await operationForFill(scope, fill) : null;
   await store.append('fill', fill, {
     intentId: linked?.intentId ?? 'external',
     scope,

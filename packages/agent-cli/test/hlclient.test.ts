@@ -1,10 +1,6 @@
 import { expect, test, vi } from 'vitest';
-import {
-  MetaCache,
-  roundPrice,
-  roundSize,
-  createClients,
-} from '../src/core/hlclient.js';
+import { createClients } from '../src/core/hlclient.js';
+import { MetaCache, roundPrice, roundSize } from '../src/core/meta.js';
 test('fixture metadata caches and refreshes', async () => {
   const fixture = {
     universe: [{ name: 'BTC', szDecimals: 5, maxLeverage: 40 }],

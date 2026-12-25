@@ -1,6 +1,10 @@
-import { SubscriptionClient } from '@bloxwap/hyperliquid/api/subscription/client';
+import { allMids } from '@bloxwap/hyperliquid/api/subscription/allMids';
+import { clearinghouseState } from '@bloxwap/hyperliquid/api/subscription/clearinghouseState';
+import { l2Book } from '@bloxwap/hyperliquid/api/subscription/l2Book';
+import { orderUpdates } from '@bloxwap/hyperliquid/api/subscription/orderUpdates';
+import { userEvents } from '@bloxwap/hyperliquid/api/subscription/userEvents';
+import { userFills } from '@bloxwap/hyperliquid/api/subscription/userFills';
 import { WebSocketTransport } from '@bloxwap/hyperliquid/transport/websocket';
-import WebSocket from 'ws';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { withFileLock } from '../core/lock.js';
@@ -77,7 +81,16 @@ export class Subscriptions {
         this.seen = new Set(saved.seen);
         this.lastFill = saved.lastFill;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          if (error instanceof AgentCliError) throw error;
+          if (error instanceof SyntaxError || error instanceof z.ZodError)
+            throw new AgentCliError(
+              'CONFIG_INVALID',
+              'Corrupt subscription cursor state',
+              { path },
+            );
+          throw error;
+        }
       }
       for (const tid of await this.journalTids()) this.seen.add(tid);
       for (const fill of await this.backend.gap(this.lastFill ?? undefined))
@@ -97,7 +110,9 @@ export class Subscriptions {
           });
       });
       for (const name of subscriptionSet(this.runner.config)) {
-        const [type, coin] = name.split(':');
+        const colon = name.indexOf(':');
+        const type = colon < 0 ? name : name.slice(0, colon);
+        const coin = colon < 0 ? undefined : name.slice(colon + 1);
         const params = coin
           ? { coin }
           : type === 'allMids'
@@ -109,18 +124,32 @@ export class Subscriptions {
             this.lastMessage = Date.now();
             if (type === 'userFills') {
               this.enqueue(async () => {
-                for (const fill of (data as { fills: Fill[] }).fills)
-                  await this.fill(fill);
+                const fills =
+                  data && typeof data === 'object' && !Array.isArray(data)
+                    ? (data as { fills?: unknown }).fills
+                    : undefined;
+                if (!Array.isArray(fills))
+                  throw new AgentCliError(
+                    'UPSTREAM_ERROR',
+                    'Invalid userFills payload',
+                  );
+                for (const fill of fills) await this.fill(fill as Fill);
               });
             } else if (
               type === 'userEvents' &&
               data &&
               typeof data === 'object' &&
+              !Array.isArray(data) &&
               'fills' in data
             ) {
               this.enqueue(async () => {
-                for (const fill of (data as { fills: Fill[] }).fills)
-                  await this.fill(fill);
+                const fills = (data as { fills?: unknown }).fills;
+                if (!Array.isArray(fills))
+                  throw new AgentCliError(
+                    'UPSTREAM_ERROR',
+                    'Invalid userEvents payload',
+                  );
+                for (const fill of fills) await this.fill(fill as Fill);
               });
             } else if (type === 'orderUpdates') {
               this.enqueue(() => this.emit('order_update', data));
@@ -161,7 +190,11 @@ export class Subscriptions {
           this.scope,
         )
       )
-        .map((event) => (event.data as { tid?: unknown }).tid)
+        .map((event) =>
+          event.data && typeof event.data === 'object'
+            ? (event.data as { tid?: unknown }).tid
+            : undefined,
+        )
         .filter((tid): tid is number => typeof tid === 'number');
     } catch (error) {
       throw new AgentCliError(
@@ -183,6 +216,9 @@ export class Subscriptions {
   }
   async fill(fill: Fill) {
     if (
+      !fill ||
+      typeof fill !== 'object' ||
+      Array.isArray(fill) ||
       !Number.isSafeInteger(fill.tid) ||
       fill.tid < 0 ||
       !Number.isSafeInteger(fill.time) ||
@@ -207,22 +243,40 @@ export class Subscriptions {
     await this.queue;
   }
 }
+const RUNNER_SUBSCRIPTIONS = {
+  userEvents,
+  userFills,
+  orderUpdates,
+  clearinghouseState,
+  allMids,
+  l2Book,
+} as const;
+type RunnerSubscriptionMethod = (
+  config: { transport: WebSocketTransport },
+  params: Record<string, unknown>,
+  listener: (data: unknown) => void,
+) => Promise<{ unsubscribe: () => Promise<void> }>;
+
 export function sdkBackend(config: Config): Backend {
   const transport = new WebSocketTransport({
     isTestnet: config.network === 'testnet',
     resubscribe: true,
-    webSocketFactory: (url, protocols) =>
-      new WebSocket(url, protocols) as unknown as globalThis.WebSocket,
   });
-  const client = new SubscriptionClient({ transport }) as unknown as Record<
-    string,
-    (
-      params: Record<string, unknown>,
-      listener: (data: unknown) => void,
-    ) => Promise<{ unsubscribe: () => Promise<void> }>
-  >;
+  const subConfig = { transport };
   return {
-    subscribe: (type, params, listener) => client[type](params, listener),
+    subscribe: (type, params, listener) => {
+      const method = Object.hasOwn(RUNNER_SUBSCRIPTIONS, type)
+        ? (RUNNER_SUBSCRIPTIONS[
+            type as keyof typeof RUNNER_SUBSCRIPTIONS
+          ] as unknown as RunnerSubscriptionMethod)
+        : undefined;
+      if (!method)
+        throw new AgentCliError(
+          'CONFIG_INVALID',
+          `Unsupported subscription: ${type}`,
+        );
+      return method(subConfig, params, listener);
+    },
     onState: (listener) =>
       transport.events.addEventListener('connectionstatechange', (event) =>
         listener(event.detail),
@@ -239,11 +293,27 @@ export function sdkBackend(config: Config): Backend {
           startTime,
           endTime,
         });
+        if (!Array.isArray(batch))
+          throw new AgentCliError(
+            'UPSTREAM_ERROR',
+            'Invalid fill backfill response',
+          );
         fills.push(...batch);
         if (batch.length < 2000) return fills;
         let last = -Infinity;
-        for (let i = 0; i < batch.length; i++)
-          if (batch[i].time > last) last = batch[i].time;
+        for (let i = 0; i < batch.length; i++) {
+          const item = batch[i];
+          if (
+            !item ||
+            typeof item !== 'object' ||
+            !Number.isSafeInteger(item.time)
+          )
+            throw new AgentCliError(
+              'UPSTREAM_ERROR',
+              'Invalid fill backfill response',
+            );
+          if (item.time > last) last = item.time;
+        }
         if (last <= startTime)
           throw new Error('Fill backfill cannot advance; inspect gap');
         startTime = last;

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Runs the TypeScript compiler for the current workspace package: tsrs (Rust port of the TypeScript 7
 // compiler, byte-identical output) where its native binary resolves, else the regular `typescript`
-// package (`tsc`) with the same arguments. tsrs ships binaries for macOS arm64 and Linux x64/arm64
-// (glibc and musl) only, so Windows and Intel Mac use tsc automatically. Force tsc with TYPECHECK=tsc.
+// package (`tsc`) with the same arguments. Missing native binaries fall back to tsc automatically;
+// force tsc explicitly with TYPECHECK=tsc.
 // Zero dependencies. Mirrors bloxwap/font's scripts/typecheck.mjs, but passes arguments through
 // unchanged. Lives in packages/agent-cli so CI path filters (docs.yml) see edits to it.
 // Only used for type checking here; tsup/esbuild still bundles the CLI.

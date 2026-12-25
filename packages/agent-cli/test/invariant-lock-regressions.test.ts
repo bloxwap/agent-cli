@@ -20,7 +20,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     },
   };
 });
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AuditStore } from '../src/core/audit.js';
@@ -34,6 +34,29 @@ import {
   runningInfo,
   STARTUP_TIMEOUT_MS,
 } from '../src/runner/lifecycle.js';
+
+async function waitForTicketedClaims(claimsDir: string, expected: number) {
+  await vi.waitFor(
+    async () => {
+      const names = (await readdir(claimsDir)).filter((name) =>
+        name.endsWith('.json'),
+      );
+      expect(names.length).toBeGreaterThanOrEqual(expected);
+      const loaded = await Promise.all(
+        names.map(
+          async (name) =>
+            JSON.parse(await readFile(join(claimsDir, name), 'utf8')) as {
+              ticket?: number | null;
+            },
+        ),
+      );
+      expect(
+        loaded.filter((claim) => claim.ticket !== null).length,
+      ).toBeGreaterThanOrEqual(expected);
+    },
+    { timeout: 5000, interval: 5 },
+  );
+}
 
 test('stale recovery cannot overlap a newer contender even if the old read pauses', async () => {
   const path = join(stateDir(), 'recovery.lock');
@@ -54,43 +77,77 @@ test('stale recovery cannot overlap a newer contender even if the old read pause
   let active = 0,
     maximum = 0,
     secondEntered = false;
-  const critical = async () => {
+  let firstEntered!: () => void;
+  let releaseFirst!: () => void;
+  const firstInside = new Promise<void>((resolve) => (firstEntered = resolve));
+  const holdFirst = new Promise<void>((resolve) => (releaseFirst = resolve));
+  const first = withFileLock(path, async () => {
     active++;
     maximum = Math.max(maximum, active);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    firstEntered();
+    await holdFirst;
     active--;
-  };
-  const first = withFileLock(path, critical);
+  });
   await read;
   const second = withFileLock(path, async () => {
     secondEntered = true;
-    await critical();
+    active++;
+    maximum = Math.max(maximum, active);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    active--;
   });
   try {
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await waitForTicketedClaims(path + '.claims', 2);
+    expect(secondEntered).toBe(false);
+    releaseRead();
+    await firstInside;
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(secondEntered).toBe(false);
   } finally {
     releaseRead();
+    releaseFirst();
     await Promise.all([first, second]);
   }
+  expect(secondEntered).toBe(true);
   expect(maximum).toBe(1);
 });
 
 test('simultaneous contenders serialize and an old live holder is never evicted', async () => {
   const path = join(stateDir(), 'contenders.lock');
   let active = 0,
-    maximum = 0;
-  await Promise.all(
+    maximum = 0,
+    enteredCount = 0;
+  let firstEntered!: () => void;
+  let releaseFirst!: () => void;
+  const firstInside = new Promise<void>((resolve) => (firstEntered = resolve));
+  const holdFirst = new Promise<void>((resolve) => (releaseFirst = resolve));
+  const contenders = Promise.all(
     Array.from({ length: 12 }, () =>
       withFileLock(path, async () => {
         active++;
         maximum = Math.max(maximum, active);
-        await new Promise((resolve) => setTimeout(resolve, 3));
+        enteredCount++;
+        if (enteredCount === 1) {
+          firstEntered();
+          await holdFirst;
+        } else {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
         active--;
       }),
     ),
   );
+  try {
+    await firstInside;
+    await waitForTicketedClaims(path + '.claims', 12);
+    expect(active).toBe(1);
+    expect(enteredCount).toBe(1);
+  } finally {
+    releaseFirst();
+    await contenders;
+  }
   expect(maximum).toBe(1);
+  expect(enteredCount).toBe(12);
   // Keep createdAt >= this process's real start time so Linux /proc/<pid>/stat
   // PID-reuse detection recognizes a live holder, then advance Date.now() so
   // the lock is far older than staleMs / LOCK_STALE_MS.

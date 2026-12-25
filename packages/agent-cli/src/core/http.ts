@@ -39,8 +39,10 @@ export async function jsonRequest(
   }
   if (!response.ok)
     throw {
+      ...(data && typeof data === 'object' && !Array.isArray(data)
+        ? data
+        : { message: String(data) }),
       status: response.status,
-      ...(data && typeof data === 'object' ? data : { message: String(data) }),
     };
   return data;
 }

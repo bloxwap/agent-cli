@@ -12,7 +12,8 @@ import {
   assertApprovalIdentity,
   type Config,
 } from './config.js';
-import type { ExchangeAdapter, Market, Signer } from './hlclient.js';
+import type { ExchangeAdapter, Signer } from './hlclient.js';
+import type { Market } from './meta.js';
 import { nextNonce } from './nonce.js';
 import { hlInfo } from './http.js';
 import { type AccountState, type OpenOrder } from '../commands/read.js';
@@ -212,13 +213,15 @@ export async function checkRisk(
       valuationPrice = intent.triggerPrice;
     }
   }
-  const position = state.assetPositions.find(
-    (p) => p.position.coin === intent.coin,
-  )?.position;
+  const position = (Array.isArray(state?.assetPositions)
+    ? state.assetPositions
+    : []
+  ).find((p) => p?.position?.coin === intent.coin)?.position;
   let openOrders = 0;
   let buys = 0n;
   let sells = 0n;
-  for (const order of orders) {
+  for (const order of Array.isArray(orders) ? orders : []) {
+    if (!order || typeof order !== 'object') continue;
     if (order.oid === ignoreOid) continue;
     openOrders++;
     if (order.coin !== intent.coin || order.reduceOnly) continue;
@@ -234,8 +237,11 @@ export async function checkRisk(
         valuationPrice = order.triggerPx;
       }
     }
-    if (order.side === 'B') buys += parseUsdc(order.sz, 18);
-    else if (order.side === 'A') sells += parseUsdc(order.sz, 18);
+    const orderSz = parseUsdc(order.sz, 18);
+    if (orderSz < 0n)
+      throw new AgentCliError('UPSTREAM_ERROR', 'Negative open order size');
+    if (order.side === 'B') buys += orderSz;
+    else if (order.side === 'A') sells += orderSz;
   }
   intent = { ...intent, leverage, valuationPrice };
   try {
@@ -293,12 +299,15 @@ export async function exchangeAction(
   await decisionAudit({ allowed: true, action });
   try {
     const response = await operation();
+    if (!response || typeof response !== 'object' || Array.isArray(response))
+      throw new AgentCliError('UPSTREAM_ERROR', 'Invalid exchange response');
     const data = response as {
       status?: string;
       response?: { data?: { statuses?: unknown[] } };
     };
     if (data.status === 'err') throw mapHyperliquidError(response);
-    const statuses = data.response?.data?.statuses ?? [];
+    const rawStatuses = data.response?.data?.statuses;
+    const statuses = Array.isArray(rawStatuses) ? rawStatuses : [];
     for (const [index, status] of statuses.entries())
       if (status && typeof status === 'object' && 'error' in status) {
         const mapped = mapHyperliquidError((status as { error: string }).error);
@@ -395,8 +404,19 @@ export function dailyLossFromPortfolio(
   portfolio: [string, { pnlHistory: [number, string][] }][],
   now = Date.now(),
 ) {
-  const history = portfolio.find(([period]) => period === 'day')?.[1]
-    .pnlHistory;
+  if (!Number.isFinite(now) || !Array.isArray(portfolio))
+    throw new AgentCliError(
+      'POLICY_REJECTED',
+      'Daily loss history unavailable',
+    );
+  const dayEntry = portfolio.find(
+    (entry) => Array.isArray(entry) && entry[0] === 'day',
+  );
+  const dayData = dayEntry?.[1];
+  const history =
+    dayData && typeof dayData === 'object' && Array.isArray(dayData.pnlHistory)
+      ? dayData.pnlHistory
+      : undefined;
   if (!history?.length)
     throw new AgentCliError(
       'POLICY_REJECTED',
@@ -405,6 +425,22 @@ export function dailyLossFromPortfolio(
   const midnight = new Date(now);
   midnight.setUTCHours(0, 0, 0, 0);
   const midnightMs = midnight.getTime();
+  if (
+    history.some(
+      (entry, index) =>
+        !Array.isArray(entry) ||
+        entry.length < 2 ||
+        typeof entry[0] !== 'number' ||
+        !Number.isSafeInteger(entry[0]) ||
+        typeof entry[1] !== 'string' ||
+        entry[0] > now ||
+        (index > 0 && entry[0] <= history[index - 1][0]),
+    )
+  )
+    throw new AgentCliError(
+      'POLICY_REJECTED',
+      'Daily loss history is stale, unordered or missing the UTC-day baseline',
+    );
   const last = history.at(-1)!;
   let initial: [number, string] | undefined;
   for (let i = history.length - 1; i >= 0; i--) {
@@ -416,21 +452,21 @@ export function dailyLossFromPortfolio(
   if (
     !initial ||
     midnightMs - initial[0] > 60 * 60_000 ||
-    now - last[0] > 5 * 60_000 ||
-    history.some(
-      ([time], index) =>
-        !Number.isSafeInteger(time) ||
-        time > now ||
-        (index > 0 && time <= history[index - 1][0]),
-    )
+    now - last[0] > 5 * 60_000
   )
     throw new AgentCliError(
       'POLICY_REJECTED',
       'Daily loss history is stale, unordered or missing the UTC-day baseline',
     );
-  const signed = (value: string) =>
-    value.startsWith('-') ? -parseUsdc(value.slice(1), 8) : parseUsdc(value, 8);
-  const pnl = signed(last[1]) - signed(initial[1]);
+  let pnl: bigint;
+  try {
+    pnl = parseUsdc(last[1], 8) - parseUsdc(initial[1], 8);
+  } catch {
+    throw new AgentCliError(
+      'POLICY_REJECTED',
+      'Daily loss history contains invalid numeric values',
+    );
+  }
   return formatUsdc(pnl < 0n ? -pnl : 0n, 8);
 }
 export async function requiredDailyLoss(services: TradingServices) {

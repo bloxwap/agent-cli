@@ -2,9 +2,15 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-const environment = vi.hoisted(() => ({
-  home: `/tmp/bloxwap-e2e-${process.pid}-${Math.random().toString(16).slice(2)}`,
-  orders: [] as {
+const environment = await vi.hoisted(async () => {
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join: pathJoin } = await import('node:path');
+  return {
+    home: mkdtempSync(
+      pathJoin(process.platform === 'win32' ? tmpdir() : '/tmp', 'bw-e2e-'),
+    ),
+    orders: [] as {
     coin: string;
     oid: number;
     side: string;
@@ -15,7 +21,8 @@ const environment = vi.hoisted(() => ({
   builderFee: 0,
   referralCode: null as string | null,
   balance: '0',
-}));
+  };
+});
 vi.mock('node:os', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:os')>()),
   homedir: () => environment.home,
@@ -51,10 +58,13 @@ import {
   routeToRunner,
 } from '../src/runner/rpc.js';
 import { readAudit, verifyAudit } from '../src/core/audit.js';
+import { restoreUnmockedFetch } from './test-helpers.js';
 let path: string;
 let master: ReturnType<typeof privateKeyToAccount>;
 let agent: ReturnType<typeof privateKeyToAccount>;
 let nextAgent: ReturnType<typeof privateKeyToAccount>;
+let previousEoa: string | undefined;
+let previousNextEoa: string | undefined;
 beforeEach(async () => {
   setRouting(routeToRunner);
   await mkdir(environment.home, { recursive: true, mode: 0o700 });
@@ -64,6 +74,8 @@ beforeEach(async () => {
   const nextAgentKey = generatePrivateKey();
   agent = privateKeyToAccount(agentKey);
   nextAgent = privateKeyToAccount(nextAgentKey);
+  previousEoa = process.env.BLOXWAP_TEST_EOA;
+  previousNextEoa = process.env.BLOXWAP_TEST_NEXT_EOA;
   process.env.BLOXWAP_TEST_EOA = agentKey;
   process.env.BLOXWAP_TEST_NEXT_EOA = nextAgentKey;
   environment.orders = [];
@@ -226,9 +238,11 @@ afterEach(async () => {
   await activeRunner?.shutdown();
   setActiveRunner(undefined);
   setRouting(undefined);
-  delete process.env.BLOXWAP_TEST_EOA;
-  delete process.env.BLOXWAP_TEST_NEXT_EOA;
-  vi.unstubAllGlobals();
+  if (previousEoa === undefined) delete process.env.BLOXWAP_TEST_EOA;
+  else process.env.BLOXWAP_TEST_EOA = previousEoa;
+  if (previousNextEoa === undefined) delete process.env.BLOXWAP_TEST_NEXT_EOA;
+  else process.env.BLOXWAP_TEST_NEXT_EOA = previousNextEoa;
+  restoreUnmockedFetch();
   await rm(environment.home, { recursive: true, force: true });
 });
 async function command(name: string, input: Record<string, unknown> = {}) {
@@ -402,4 +416,4 @@ test('mocked full account lifecycle through real CLI router, SDK and runner RPC'
   expect(await command('events', { since: replay[0].seq })).toEqual(
     replay.slice(1),
   );
-}, 20000);
+});

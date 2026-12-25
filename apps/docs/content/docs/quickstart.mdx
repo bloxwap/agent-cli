@@ -65,7 +65,9 @@ agent-cli status --network testnet
 ```
 
 Wait until all active deposits report `settled`. Relay success alone is insufficient;
-settlement also checks the Hyperliquid balance increase. Stop on failed or refunded
+settlement also requires an attributable destination transaction hash matched to a
+positive Hyperliquid ledger deposit credit (`userNonFundingLedgerUpdates`), not
+merely a balance increase. See [Funding](/docs/funding). Stop on failed or refunded
 deposits. Use bounded polling and report a pending deposit when the budget expires.
 
 ## 4. Start and monitor

@@ -53,11 +53,15 @@ async function assetCtxs() {
   if (ctxCache && Date.now() - ctxCache.at < 5_000) return ctxCache;
   if (ctxInflight) return ctxInflight;
   const pending = (async () => {
-    const [meta, assetCtxs] = await hlInfo<
+    const response = await hlInfo<
       [{ universe: { name: string }[] }, AssetCtx[]]
     >(paperDataNetwork, 'metaAndAssetCtxs');
+    const [meta, assetCtxs] = Array.isArray(response)
+      ? response
+      : [undefined, undefined];
     if (
       !Array.isArray(meta?.universe) ||
+      !Array.isArray(assetCtxs) ||
       meta.universe.length !== assetCtxs.length
     )
       throw new AgentCliError(
@@ -66,10 +70,12 @@ async function assetCtxs() {
       );
     const marks: Record<string, string> = {},
       funding: Record<string, string> = {};
-    meta.universe.forEach(({ name }, index) => {
+    meta.universe.forEach((entry, index) => {
+      if (!entry || typeof entry !== 'object' || typeof entry.name !== 'string')
+        return;
       const ctx = assetCtxs[index];
-      if (ctx?.markPx) marks[name] = ctx.markPx;
-      if (ctx?.funding) funding[name] = ctx.funding;
+      if (ctx?.markPx) marks[entry.name] = ctx.markPx;
+      if (ctx?.funding) funding[entry.name] = ctx.funding;
     });
     ctxCache = { at: Date.now(), marks, funding };
     return ctxCache;
@@ -89,6 +95,8 @@ export function paperData(): PaperData {
         levels: { px: string; sz: string }[][];
       }>(paperDataNetwork, 'l2Book', { coin });
       if (
+        !book ||
+        typeof book !== 'object' ||
         !Number.isSafeInteger(book.time) ||
         Math.abs(Date.now() - book.time) > 5_000 ||
         !Array.isArray(book.levels) ||
@@ -117,7 +125,9 @@ export function paperAccountState(
   let notional = 0n;
   let equity = parseUsdc(state.balance, 18);
   const positions = state.positions.map((position) => {
-    const mark = marks[position.coin];
+    const mark = Object.hasOwn(marks, position.coin)
+      ? marks[position.coin]
+      : undefined;
     if (!mark)
       throw new AgentCliError('POLICY_REJECTED', 'Paper mark unavailable', {
         coin: position.coin,
@@ -134,6 +144,24 @@ export function paperAccountState(
     const absSize = absBig(sizeUnits);
     const pnl = (sizeUnits * (markUnits - entryUnits)) / SCALE;
     equity += pnl;
+    if (
+      !Number.isInteger(position.leverage.value) ||
+      position.leverage.value < 1
+    )
+      throw new AgentCliError('CONFIG_INVALID', 'Invalid paper leverage', {
+        coin: position.coin,
+      });
+    const maxLeverage = maxLeverageOf(position.coin);
+    if (
+      typeof maxLeverage !== 'number' ||
+      !Number.isFinite(maxLeverage) ||
+      maxLeverage < 1
+    )
+      throw new AgentCliError(
+        'CONFIG_INVALID',
+        'Invalid paper market max leverage',
+        { coin: position.coin },
+      );
     const rawNotional = absSize * markUnits;
     marginUsed += rawNotional / BigInt(position.leverage.value) / SCALE;
     notional += rawNotional / SCALE;
@@ -143,7 +171,7 @@ export function paperAccountState(
         szi: position.size,
         entryPx: position.entryPx,
         unrealizedPnl: formatUsdc(pnl, 18),
-        liquidationPx: liquidationPx(position, maxLeverageOf(position.coin)),
+        liquidationPx: liquidationPx(position, maxLeverage),
         leverage: {
           type: position.leverage.type,
           value: position.leverage.value,
@@ -266,7 +294,7 @@ type WireOrder = {
     | { trigger: { isMarket: boolean; triggerPx: string; tpsl: 'tp' | 'sl' } };
   c?: string;
 };
-export type PaperEmit = (type: string, payload: unknown) => Promise<void>;
+type PaperEmit = (type: string, payload: unknown) => Promise<void>;
 // Local exchange adapter: fills orders against live mainnet market data while
 // running the same simulator accounting as the paper runner.
 export function paperExchange(
@@ -296,6 +324,48 @@ export function paperExchange(
     coin: string,
     existing?: PaperOrder,
   ) => {
+    let sizeUnits: bigint;
+    try {
+      sizeUnits = parseUsdc(wire.s, 18);
+    } catch {
+      throw new AgentCliError('INVALID_SIZE', 'Size must be positive');
+    }
+    if (sizeUnits <= 0n)
+      throw new AgentCliError('INVALID_SIZE', 'Size must be positive');
+    let priceUnits: bigint;
+    try {
+      priceUnits = parseUsdc(wire.p, 18);
+    } catch {
+      throw new AgentCliError('INVALID_PRICE', 'Price must be positive');
+    }
+    if (priceUnits <= 0n)
+      throw new AgentCliError('INVALID_PRICE', 'Price must be positive');
+    if (
+      !wire.t ||
+      typeof wire.t !== 'object' ||
+      Array.isArray(wire.t) ||
+      ('trigger' in wire.t &&
+        (!wire.t.trigger || typeof wire.t.trigger !== 'object')) ||
+      ('limit' in wire.t &&
+        (!wire.t.limit || typeof wire.t.limit !== 'object'))
+    )
+      throw new AgentCliError('CONFIG_INVALID', 'Invalid paper order type');
+    if ('trigger' in wire.t) {
+      let triggerUnits: bigint;
+      try {
+        triggerUnits = parseUsdc(wire.t.trigger.triggerPx, 18);
+      } catch {
+        throw new AgentCliError(
+          'INVALID_PRICE',
+          'Trigger price must be positive',
+        );
+      }
+      if (triggerUnits <= 0n)
+        throw new AgentCliError(
+          'INVALID_PRICE',
+          'Trigger price must be positive',
+        );
+    }
     const now = await prepare(state);
     const book = await data.book(coin);
     validateBook(book);
@@ -549,6 +619,8 @@ export function paperExchange(
       const coin = await data.coinOfAsset(asset);
       const maxLeverage = await data.maxLeverageOf(coin);
       if (
+        !Number.isFinite(maxLeverage) ||
+        maxLeverage < 1 ||
         !Number.isSafeInteger(leverage) ||
         leverage < 1 ||
         leverage > maxLeverage
@@ -566,11 +638,12 @@ export function paperExchange(
         state.leverage[coin] = setting;
         const position = positionOf(state, coin);
         if (position) position.leverage = setting;
+        const equity = accountEquity(state, state.marks);
         const used = state.positions.reduce(
           (sum, p) => sum + initialMargin(p, state.marks[p.coin]),
           0n,
         );
-        if (used > accountEquity(state, state.marks))
+        if (used > equity)
           throw new AgentCliError(
             'INSUFFICIENT_MARGIN',
             'Leverage change exceeds available paper margin',
@@ -581,14 +654,44 @@ export function paperExchange(
   };
 }
 export function validateBook(book: PaperBook) {
+  if (
+    !book ||
+    typeof book !== 'object' ||
+    !Array.isArray(book.bids) ||
+    !Array.isArray(book.asks)
+  )
+    throw new AgentCliError(
+      'UPSTREAM_ERROR',
+      'Invalid or unordered paper book',
+    );
   for (const [side, levels] of [
     ['bids', book.bids],
     ['asks', book.asks],
   ] as const) {
     let previous: bigint | undefined;
-    for (const level of levels) {
-      const px = parseUsdc(level.px, 18),
+    for (const raw of levels) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+        throw new AgentCliError(
+          'UPSTREAM_ERROR',
+          'Invalid or unordered paper book',
+        );
+      const level = raw as { px?: unknown; sz?: unknown };
+      if (typeof level.px !== 'string' || typeof level.sz !== 'string')
+        throw new AgentCliError(
+          'UPSTREAM_ERROR',
+          'Invalid or unordered paper book',
+        );
+      let px: bigint;
+      let size: bigint;
+      try {
+        px = parseUsdc(level.px, 18);
         size = parseUsdc(level.sz, 18);
+      } catch {
+        throw new AgentCliError(
+          'UPSTREAM_ERROR',
+          'Invalid or unordered paper book',
+        );
+      }
       if (
         px <= 0n ||
         size < 0n ||

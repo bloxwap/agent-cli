@@ -7,25 +7,27 @@ export async function approvedBuilder(
     hlInfo<number>(config.network, 'maxBuilderFee', { user, builder }),
 ) {
   if (config.builder.fee === 0) return undefined;
-  if (!config.builder.address) {
-    if (config.builder.fee)
-      throw new AgentCliError(
-        'CONFIG_INVALID',
-        'Builder address is required for a fee',
-      );
-    return undefined;
-  }
+  if (!config.builder.address)
+    throw new AgentCliError(
+      'CONFIG_INVALID',
+      'Builder address is required for a fee',
+    );
   if (!config.masterAddress)
     throw new AgentCliError('AGENT_NOT_APPROVED', 'Master address missing');
   const maximum = await fetchMaximum(
     config.masterAddress,
     config.builder.address,
   );
-  if (config.builder.fee > maximum)
+  if (
+    typeof maximum !== 'number' ||
+    !Number.isFinite(maximum) ||
+    maximum < 0 ||
+    config.builder.fee > maximum
+  )
     throw new AgentCliError(
       'AGENT_NOT_APPROVED',
       'Approve configured builder fee with master wallet',
-      { approvedMax: maximum, requested: config.builder.fee },
+      { approvedMax: maximum ?? null, requested: config.builder.fee },
     );
   return { b: config.builder.address.toLowerCase(), f: config.builder.fee };
 }

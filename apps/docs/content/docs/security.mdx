@@ -21,8 +21,13 @@ Trust boundaries: external master wallet → one-time Hyperliquid agent approval
 user-owned EOA agent key → user-controlled local signing runner.
 Read [Custody](/docs/custody) for the hash preimage limitation of the envelope check.
 Anyone controlling this OS user can use local signing credentials and change limits. Socket/file modes exclude other users,
-not same-user malware or root. Windows named pipes require current-user ACLs;
-use direct mode in environments unable to enforce private IPC.
+not same-user malware or root. Runner JSON-RPC requires per-session HMAC mutual
+authentication bound to the mode-0600 `runner.pid` secret and uses unguessable
+per-session named pipes on Windows. Use `--direct` (or `BLOXWAP_DIRECT=1`) to
+bypass runner IPC completely. On Windows, runner startup fails closed unless
+`BLOXWAP_ALLOW_WINDOWS_PIPE=1` is explicitly set on a trusted single-user host.
+See [SECURITY.md](https://github.com/bloxwap/agent-cli/blob/main/SECURITY.md)
+for vulnerability reporting and disclosure policy.
 
 Logs and error envelopes recursively scrub sensitive fields, long hex values,
 Bearer tokens and known secret environment values. Signature hashes, never raw

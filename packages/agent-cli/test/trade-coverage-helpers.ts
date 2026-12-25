@@ -1,4 +1,4 @@
-import { afterEach, vi } from 'vitest';
+import { afterEach } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,10 +6,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { commands, type Context } from '../src/core/router.js';
 import { migrate, type Config } from '../src/core/config.js';
 import { setActiveRunner } from '../src/runner/lifecycle.js';
-
-const unmockedFetch = async () => {
-  throw new Error('Unit test attempted an unmocked network request');
-};
+import { restoreUnmockedFetch } from './test-helpers.js';
 
 export const jsonResponse = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), {
@@ -18,7 +15,7 @@ export const jsonResponse = (data: unknown, status = 200) =>
   });
 
 const tempDirs: string[] = [];
-const envKeysToClean: string[] = [];
+const envRestores: [string, string | undefined][] = [];
 
 export async function makeTempDir(prefix: string) {
   const dir = await mkdtemp(join(tmpdir(), prefix));
@@ -27,8 +24,8 @@ export async function makeTempDir(prefix: string) {
 }
 
 export function setTempEnv(key: string, value: string) {
+  envRestores.push([key, process.env[key]]);
   process.env[key] = value;
-  envKeysToClean.push(key);
 }
 
 export function randomHexAddress() {
@@ -60,11 +57,12 @@ export async function execCommand(
 }
 
 afterEach(async () => {
-  vi.stubGlobal('fetch', unmockedFetch);
+  restoreUnmockedFetch();
   setActiveRunner(undefined);
-  while (envKeysToClean.length) {
-    const key = envKeysToClean.pop()!;
-    delete process.env[key];
+  while (envRestores.length) {
+    const [key, prev] = envRestores.pop()!;
+    if (prev === undefined) delete process.env[key];
+    else process.env[key] = prev;
   }
   while (tempDirs.length) {
     const dir = tempDirs.pop()!;

@@ -1,4 +1,4 @@
-import { wordlist } from '@scure/bip39/wordlists/english.js';
+import { BIP39_ENGLISH_WORDS } from './bip39-english.js';
 import { AgentCliError } from '../errors/index.js';
 
 const HEX64_RE =
@@ -9,7 +9,7 @@ const SECRET_KEY_RE = /private.?key|seed.?phrase|mnemonic/i;
 
 let words: Set<string> | null = null;
 function getWords() {
-  return (words ??= new Set(wordlist));
+  return (words ??= new Set(BIP39_ENGLISH_WORDS.split(' ')));
 }
 
 export function resemblesSecret(value: string) {
@@ -30,22 +30,44 @@ export function resemblesSecret(value: string) {
   }
   return false;
 }
-export function assertSafeInput(value: unknown): void {
-  if (typeof value === 'string' && resemblesSecret(value))
+const MAX_INPUT_DEPTH = 64;
+
+function checkSafeInput(
+  value: unknown,
+  seen: WeakSet<object>,
+  depth: number,
+): void {
+  if (typeof value === 'string') {
+    if (resemblesSecret(value))
+      throw new AgentCliError(
+        'POLICY_REJECTED',
+        'Private keys and seed phrases are forbidden as command input; use external master signing or a local EOA key reference',
+      );
+    return;
+  }
+  if (!value || typeof value !== 'object') return;
+  if (depth > MAX_INPUT_DEPTH)
     throw new AgentCliError(
-      'POLICY_REJECTED',
-      'Private keys and seed phrases are forbidden as command input; use external master signing or a local EOA key reference',
+      'CONFIG_INVALID',
+      'Input nesting exceeds maximum allowed depth',
     );
+  if (seen.has(value)) return;
+  seen.add(value);
   if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) assertSafeInput(value[i]);
-  } else if (value && typeof value === 'object') {
+    for (let i = 0; i < value.length; i++)
+      checkSafeInput(value[i], seen, depth + 1);
+  } else {
     for (const [key, field] of Object.entries(value)) {
       if (SECRET_KEY_RE.test(key))
         throw new AgentCliError(
           'POLICY_REJECTED',
           'Secret key input is forbidden',
         );
-      assertSafeInput(field);
+      checkSafeInput(field, seen, depth + 1);
     }
   }
+}
+
+export function assertSafeInput(value: unknown): void {
+  checkSafeInput(value, new WeakSet<object>(), 0);
 }

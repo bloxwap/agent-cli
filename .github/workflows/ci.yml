@@ -9,18 +9,20 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   changes:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
     outputs:
-      code: ${{ github.event_name != 'pull_request' && 'true' || steps.filter.outputs.code }}
+      code: ${{ steps.filter.outputs.code }}
+      commands_doc: ${{ steps.filter.outputs.commands_doc }}
     steps:
-      # Skip doc-only PRs: root Markdown, docs/ and evidence/ are not read by build, lint,
-      # typecheck or tests. Package Markdown (SKILL.md, README, CHANGELOG) is packed and tested, so it still runs.
+      # Skip doc-only PRs: root Markdown, docs/ (except generated docs/commands.md) and evidence/
+      # are not read by build, lint, typecheck or tests. Package Markdown (SKILL.md, README, CHANGELOG)
+      # and docs/commands.md are checked by tests/docs:check, so they still run.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
-        if: github.event_name == 'pull_request'
         id: filter
         with:
           predicate-quantifier: some-with-excludes
@@ -34,10 +36,12 @@ jobs:
               - '!.github/ISSUE_TEMPLATE/**'
               - '!.github/pull_request_template.md'
               - '!**/CODEOWNERS'
+            commands_doc:
+              - 'docs/commands.md'
 
   check:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && (needs.changes.outputs.code == 'true' || needs.changes.outputs.commands_doc == 'true'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -56,47 +60,13 @@ jobs:
           no-cache: true
       - run: bun install --frozen-lockfile
       - run: bun run build
-      - name: Run lint, typecheck, and tests in parallel
+      - name: Run lint, typecheck, docs check, and tests in parallel
         run: |
           set -euo pipefail
           bun run lint & p1=$!
           bun run typecheck & p2=$!
-          npm test & p3=$!
+          bun run docs:check & p3=$!
+          bun run test & p4=$!
           rc=0
-          for pid in "$p1" "$p2" "$p3"; do wait "$pid" || rc=1; done
-          exit "$rc"
-
-  typecheck-linux:
-    # Native free ubuntu-24.04 replaces Colima Rosetta emulation (~20s vs 166s).
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24'
-          package-manager-cache: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: '1.4.4'
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: runner.environment == 'github-hosted'
-        with:
-          path: ~/.bun/install/cache
-          key: agent-cli-bun-linux-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            agent-cli-bun-linux-
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - name: Run Linux typecheck and docs checks in parallel
-        run: |
-          set -euo pipefail
-          bun run typecheck & p1=$!
-          bun run docs:check & p2=$!
-          rc=0
-          for pid in "$p1" "$p2"; do wait "$pid" || rc=1; done
+          for pid in "$p1" "$p2" "$p3" "$p4"; do wait "$pid" || rc=1; done
           exit "$rc"

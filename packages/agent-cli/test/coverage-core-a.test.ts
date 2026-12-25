@@ -11,13 +11,11 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { collateralBalance } from '../src/core/account.js';
 import {
   AuditStore,
   auditFill,
   auditedAction,
   decisionAudit,
-  intentForFill,
   readAudit,
   signatureAudit,
   verifyAudit,
@@ -38,14 +36,7 @@ import {
   updateConfig,
 } from '../src/core/config.js';
 import { hlEndpoint, hlInfo, jsonRequest } from '../src/core/http.js';
-import {
-  bindOrderCloid,
-  cloidForIntent,
-  entryOwnsOid,
-  newCloid,
-  responseOids,
-  type IntentCarrier,
-} from '../src/core/idempotency.js';
+import { newCloid, responseOids } from '../src/core/idempotency.js';
 import {
   MAX_JOURNAL_RECORD_BYTES,
   appendJournal,
@@ -77,41 +68,19 @@ async function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
 }
 
 async function waitForClaimCount(claimsDir: string, expected: number) {
-  for (let i = 0; i < 200; i++) {
-    try {
-      const files = (await readdir(claimsDir)).filter((name) =>
+  await vi.waitFor(
+    async () => {
+      const files = (await readdir(claimsDir).catch(() => [])).filter((name) =>
         name.endsWith('.json'),
       );
-      if (files.length >= expected) return;
-    } catch {
-      /* directory not yet created */
-    }
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  throw new Error(`Timed out waiting for ${expected} claims in ${claimsDir}`);
+      expect(files.length).toBeGreaterThanOrEqual(expected);
+    },
+    { timeout: 5_000, interval: 5 },
+  );
 }
 
 afterEach(() => {
   vi.restoreAllMocks();
-});
-
-describe('core/account', () => {
-  test('collateralBalance subtracts unrealized PnL and defaults missing positions', () => {
-    expect(
-      collateralBalance({
-        marginSummary: { accountValue: '100' },
-      }),
-    ).toBe('100');
-    expect(
-      collateralBalance({
-        marginSummary: { accountValue: '100.5' },
-        assetPositions: [
-          { position: { unrealizedPnl: '12.25' } },
-          { position: { unrealizedPnl: '-2' } },
-        ],
-      }),
-    ).toBe('90.25');
-  });
 });
 
 describe('core/audit', () => {
@@ -274,34 +243,7 @@ describe('core/audit', () => {
     });
   });
 
-  test('intentForFill matches cloid and response oid, and auditFill falls back to fill.cloid', async () => {
-    const entries: AuditEntry[] = [
-      {
-        seq: 1,
-        timestamp: new Date().toISOString(),
-        intentId: 'intent-cloid',
-        cloid: '0xmatchcloid',
-        stage: 'intent',
-        data: {},
-        previousHash: '0'.repeat(64),
-        hash: '1'.repeat(64),
-      },
-      {
-        seq: 2,
-        timestamp: new Date().toISOString(),
-        intentId: 'intent-oid',
-        stage: 'response',
-        data: { result: { statuses: [{ resting: { oid: 777 } }] } },
-        previousHash: '1'.repeat(64),
-        hash: '2'.repeat(64),
-      },
-    ];
-    expect(intentForFill(entries, { cloid: '0xmatchcloid' })?.intentId).toBe(
-      'intent-cloid',
-    );
-    expect(intentForFill(entries, { oid: 777 })?.intentId).toBe('intent-oid');
-    expect(intentForFill(entries, { oid: 999, cloid: '0xother' })).toBeUndefined();
-
+  test('auditFill falls back to fill.cloid when unlinked', async () => {
     // Unlinked fill with string cloid exercises cond-expr arm 0 in auditFill.
     await auditFill(
       { oid: 987654, cloid: '0xunlinked', eventId: 'fill-unlinked-1' },
@@ -327,14 +269,6 @@ describe('core/builder', () => {
       code: 'CONFIG_INVALID',
       message: 'Builder address is required for a fee',
     });
-
-    // Missing address with non-zero falsy fee (NaN) returns undefined.
-    expect(
-      await approvedBuilder({
-        ...base,
-        builder: { address: '', fee: Number.NaN },
-      }),
-    ).toBeUndefined();
 
     // Missing masterAddress throws AGENT_NOT_APPROVED.
     await expect(
@@ -613,50 +547,8 @@ describe('core/http', () => {
 });
 
 describe('core/idempotency', () => {
-  test('cloidForIntent, bindOrderCloid, responseOids, and entryOwnsOid cover all branches', () => {
+  test('newCloid and responseOids cover all branches', () => {
     expect(newCloid()).toMatch(/^0x[0-9a-f]{32}$/);
-
-    const entries: IntentCarrier[] = [
-      { intentId: 'other', cloid: '0xother', stage: 'intent', data: null },
-      { intentId: 'null-data', stage: 'intent', data: null },
-      {
-        intentId: 'nested',
-        stage: 'intent',
-        data: { input: { cloid: 123 } },
-      },
-      {
-        intentId: 'nested',
-        stage: 'intent',
-        data: { input: { cloid: '0xfromdata' } },
-      },
-      { intentId: 'direct', cloid: '0xdirect', stage: 'intent', data: {} },
-    ];
-
-    expect(cloidForIntent(entries, 'direct')).toBe('0xdirect');
-    expect(cloidForIntent(entries, 'nested')).toBe('0xfromdata');
-    expect(cloidForIntent(entries, 'null-data')).toBeUndefined();
-    expect(cloidForIntent(entries, 'missing')).toBeUndefined();
-
-    const noIntent: Record<string, unknown> = {};
-    const generated = bindOrderCloid(noIntent, entries);
-    expect(generated).toMatch(/^0x[0-9a-f]{32}$/);
-    expect(noIntent.cloid).toBe(generated);
-
-    const presetCloid: Record<string, unknown> = { cloid: '0xpreset' };
-    expect(bindOrderCloid(presetCloid, entries)).toBe('0xpreset');
-
-    const reusePrior: Record<string, unknown> = { intentId: 'direct' };
-    expect(bindOrderCloid(reusePrior, entries)).toBe('0xdirect');
-
-    const matchingPrior: Record<string, unknown> = {
-      intentId: 'direct',
-      cloid: '0xdirect',
-    };
-    expect(bindOrderCloid(matchingPrior, entries)).toBe('0xdirect');
-
-    expect(() =>
-      bindOrderCloid({ intentId: 'direct', cloid: '0xconflict' }, entries),
-    ).toThrow('intentId is already bound to a different cloid');
 
     expect(responseOids(null)).toEqual([]);
     expect(responseOids('primitive')).toEqual([]);
@@ -669,8 +561,6 @@ describe('core/idempotency', () => {
         { resting: { oid: 'bad' }, nested: { filled: { oid: 33 } } },
       ]),
     ).toEqual([11, 22, 33]);
-    expect(entryOwnsOid({ resting: { oid: 11 } }, 11)).toBe(true);
-    expect(entryOwnsOid({ resting: { oid: 11 } }, 99)).toBe(false);
   });
 });
 

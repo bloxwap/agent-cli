@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,6 +15,18 @@ import {
 const signature = { r: '0x' + '1'.repeat(64), s: '0x' + '2'.repeat(64), v: 27 };
 const cloid = '0x' + 'ab'.repeat(16);
 
+let previousMockEnv;
+
+beforeEach(() => {
+  previousMockEnv = process.env[mockOrdersEnv];
+  delete process.env[mockOrdersEnv];
+});
+
+afterEach(() => {
+  if (previousMockEnv === undefined) delete process.env[mockOrdersEnv];
+  else process.env[mockOrdersEnv] = previousMockEnv;
+});
+
 async function withHome(action) {
   const home = await mkdtemp(join(tmpdir(), 'bloxwap-e2e-orders-'));
   const previousHome = process.env.HOME;
@@ -23,16 +35,13 @@ async function withHome(action) {
   try {
     return await action();
   } finally {
-    process.env.HOME = previousHome;
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
     if (previousMock === undefined) delete process.env[mockOrdersEnv];
     else process.env[mockOrdersEnv] = previousMock;
     await rm(home, { recursive: true, force: true });
   }
 }
-
-afterEach(() => {
-  delete process.env[mockOrdersEnv];
-});
 
 test('approvals stay live while order and fund-moving actions cannot escape', () => {
   expect(inspectExchangeAction({ type: 'approveAgent' })).toBe('live');

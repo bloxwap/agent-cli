@@ -9,7 +9,7 @@ import {
   routedCommandNames,
 } from '../commands/manifest.js';
 
-export interface CliOptions {
+interface CliOptions {
   argv?: string[];
   stdin?: AsyncIterable<unknown> & { isTTY?: boolean };
   write?: (chunk: string) => void;
@@ -22,12 +22,9 @@ async function resolveFastMode(
 ): Promise<'live' | 'paper'> {
   if (paper === true) return 'paper';
   if (paper === false) return 'live';
-  const path =
-    configPath ??
-    join(
-      process.env.BLOXWAP_STATE_DIR || join(homedir(), '.bloxwap'),
-      'config.json',
-    );
+  if (process.env.BLOXWAP_MODE === 'paper') return 'paper';
+  if (process.env.BLOXWAP_MODE === 'live') return 'live';
+  const path = configPath ?? join(homedir(), '.bloxwap', 'config.json');
   try {
     const raw = JSON.parse(await readFile(path, 'utf8')) as { mode?: unknown };
     return raw?.mode === 'paper' ? 'paper' : 'live';
@@ -65,14 +62,20 @@ function inspectArgs(argv: string[]) {
     if (arg === '--direct') {
       continue;
     }
-    if (arg === '--config') {
-      configPath = argv[++i];
+    if (arg === '--config' || arg.startsWith('--config=')) {
+      configPath =
+        arg === '--config' ? argv[++i] : arg.slice('--config='.length);
       if (!configPath) fastHelp = false;
       continue;
     }
-    if (arg === '--network' || arg === '--json') {
+    if (
+      arg === '--network' ||
+      arg === '--json' ||
+      arg.startsWith('--network=') ||
+      arg.startsWith('--json=')
+    ) {
       fastHelp = false;
-      i++;
+      if (!arg.includes('=')) i++;
       continue;
     }
     if (arg.startsWith('--no-')) {
@@ -81,7 +84,11 @@ function inspectArgs(argv: string[]) {
     }
     if (arg.startsWith('--')) {
       fastHelp = false;
-      if (!arg.includes('=') && argv[i + 1] && !argv[i + 1].startsWith('--'))
+      if (
+        !arg.includes('=') &&
+        argv[i + 1] !== undefined &&
+        !argv[i + 1].startsWith('--')
+      )
         i++;
       continue;
     }
@@ -102,14 +109,24 @@ export async function runCli(options: CliOptions = {}) {
     });
   try {
     let stdin = '';
-    if (!stdinStream.isTTY)
+    if (!stdinStream.isTTY) {
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
       for await (const chunk of stdinStream) {
-        stdin += String(chunk);
-        if (Buffer.byteLength(stdin) > 1_048_576) {
+        const buf = Buffer.isBuffer(chunk)
+          ? chunk
+          : chunk instanceof Uint8Array
+            ? Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+            : Buffer.from(String(chunk), 'utf8');
+        totalBytes += buf.length;
+        if (totalBytes > 1_048_576) {
           const { AgentCliError } = await import('../errors/index.js');
           throw new AgentCliError('CONFIG_INVALID', 'JSON input exceeds 1 MiB');
         }
+        chunks.push(buf);
       }
+      if (chunks.length) stdin = Buffer.concat(chunks, totalBytes).toString('utf8');
+    }
     const parsed = inspectArgs(argv);
     const [name = 'help', target] = parsed.positional;
     if (
@@ -159,7 +176,10 @@ export async function runCli(options: CliOptions = {}) {
   } catch (error) {
     const { normalizeError } = await import('../errors/index.js');
     const normalized = normalizeError(error);
-    write(JSON.stringify(normalized.toJSON()) + '\n');
+    write(
+      JSON.stringify({ ...normalized.toJSON(), mode: 'live', paper: false }) +
+        '\n',
+    );
     setExitCode(normalized.exitCode);
   }
 }

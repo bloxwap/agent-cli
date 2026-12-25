@@ -52,7 +52,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: true
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: agent-cli-version-patch
@@ -73,6 +73,7 @@ jobs:
           rm -f version.patch
           git add -A
           git commit -m "chore: version agent-cli for release"
+          gh auth setup-git
           git push --force-with-lease origin changeset-release/main
           gh pr create --base main --head changeset-release/main \
             --title "chore: version agent-cli for release" \

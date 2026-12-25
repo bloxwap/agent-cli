@@ -1,24 +1,13 @@
-import { ExchangeClient } from '@bloxwap/hyperliquid/api/exchange/client';
-import { InfoClient } from '@bloxwap/hyperliquid/api/info/client';
-import { SubscriptionClient } from '@bloxwap/hyperliquid/api/subscription/client';
+import { batchModify } from '@bloxwap/hyperliquid/api/exchange/batchModify';
+import { cancel } from '@bloxwap/hyperliquid/api/exchange/cancel';
+import { cancelByCloid } from '@bloxwap/hyperliquid/api/exchange/cancelByCloid';
+import { order } from '@bloxwap/hyperliquid/api/exchange/order';
+import { setReferrer } from '@bloxwap/hyperliquid/api/exchange/setReferrer';
+import { updateLeverage } from '@bloxwap/hyperliquid/api/exchange/updateLeverage';
 import { HttpTransport } from '@bloxwap/hyperliquid/transport/http';
-import { WebSocketTransport } from '@bloxwap/hyperliquid/transport/websocket';
 import type { AbstractViemLocalAccount } from '@bloxwap/hyperliquid/signing';
 import { MetaCache, metaCache } from './meta.js';
-export {
-  MetaCache,
-  metaCache,
-  roundPrice,
-  roundSize,
-  type Market,
-} from './meta.js';
 export type Signer = AbstractViemLocalAccount;
-// Bound SDK generic depth at the adapter boundary; runtime clients remain unchanged.
-const Exchange = ExchangeClient as unknown as new (options: {
-  transport: HttpTransport;
-  wallet: Signer;
-  nonceManager?: () => Promise<number>;
-}) => ExchangeAdapter;
 export interface ExchangeAdapter {
   order(params: Record<string, unknown>): Promise<unknown>;
   cancel(params: Record<string, unknown>): Promise<unknown>;
@@ -27,9 +16,24 @@ export interface ExchangeAdapter {
   updateLeverage(params: Record<string, unknown>): Promise<unknown>;
   setReferrer?(params: { code: string }): Promise<unknown>;
 }
+function createExchangeAdapter(
+  transport: HttpTransport,
+  wallet: Signer,
+  nonceManager?: () => Promise<number>,
+): ExchangeAdapter {
+  const config = { transport, wallet, nonceManager };
+  return {
+    order: (params) => order(config, params as never),
+    cancel: (params) => cancel(config, params as never),
+    cancelByCloid: (params) => cancelByCloid(config, params as never),
+    batchModify: (params) => batchModify(config, params as never),
+    updateLeverage: (params) => updateLeverage(config, params as never),
+    setReferrer: (params) => setReferrer(config, params),
+  };
+}
 const readClients = new Map<
   'mainnet' | 'testnet',
-  { transport: HttpTransport; info: InfoClient; meta: MetaCache }
+  { transport: HttpTransport; meta: MetaCache }
 >();
 export function createClients(
   network: 'mainnet' | 'testnet',
@@ -39,23 +43,15 @@ export function createClients(
   let reads = readClients.get(network);
   if (!reads) {
     const transport = new HttpTransport({ isTestnet: network === 'testnet' });
-    const info = new InfoClient({ transport });
     const meta = metaCache(network);
-    reads = { transport, info, meta };
+    reads = { transport, meta };
     readClients.set(network, reads);
   }
-  const { transport, info, meta } = reads;
+  const { transport, meta } = reads;
   return {
-    info,
     meta,
     exchange: signer
-      ? new Exchange({ transport, wallet: signer, nonceManager: nonce })
+      ? createExchangeAdapter(transport, signer, nonce)
       : undefined,
-    subscriptions: () => {
-      const transport = new WebSocketTransport({
-        isTestnet: network === 'testnet',
-      });
-      return { transport, client: new SubscriptionClient({ transport }) };
-    },
   };
 }

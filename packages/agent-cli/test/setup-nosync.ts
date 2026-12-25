@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { resolve } from 'node:path';
 import { vi } from 'vitest';
+import { notifyLockContender } from './test-helpers.js';
 
 // Non-durability unit tests still perform real atomic temp writes, permissions,
 // renames, and recovery, while skipping APFS fsync barriers and replacing
@@ -31,13 +32,15 @@ vi.mock('../src/core/lock.js', async (importOriginal) => {
       const lockPath = resolve(inputPath);
       const held = heldLocks.getStore();
       if (held?.has(lockPath)) return operation();
-      const previous = lockTails.get(lockPath) ?? Promise.resolve();
+      const existing = lockTails.get(lockPath);
+      const previous = existing ?? Promise.resolve();
       let release!: () => void;
       const current = new Promise<void>((r) => {
         release = r;
       });
       const nextTail = previous.then(() => current);
       lockTails.set(lockPath, nextTail);
+      if (existing) notifyLockContender(lockPath);
       await previous;
       try {
         return await heldLocks.run(
