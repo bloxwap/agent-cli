@@ -32,7 +32,7 @@ The published CLI requires Node.js **22.12+** or current Bun. It has no install 
 
 ## Release status
 
-The current `@bloxwap/agent-cli` version is `0.6.2`. The CLI is pre-1.0; breaking changes can ship between minor releases, so review the [changelog](packages/agent-cli/CHANGELOG.md) before upgrading.
+The current `@bloxwap/agent-cli` version is `0.6.3`. The CLI is pre-1.0; breaking changes can ship between minor releases, so review the [changelog](packages/agent-cli/CHANGELOG.md) before upgrading.
 
 ## Usage
 

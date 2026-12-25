@@ -32,7 +32,7 @@ Requires Node.js **22.12+** or current Bun. The package has no install lifecycle
 
 ## Release status
 
-The current release is `0.6.2`. The CLI is pre-1.0; breaking changes can ship between minor releases, so review the [changelog](https://github.com/bloxwap/agent-cli/blob/main/packages/agent-cli/CHANGELOG.md) before upgrading.
+The current release is `0.6.3`. The CLI is pre-1.0; breaking changes can ship between minor releases, so review the [changelog](https://github.com/bloxwap/agent-cli/blob/main/packages/agent-cli/CHANGELOG.md) before upgrading.
 
 ## Usage
 

@@ -1,5 +1,16 @@
 # @bloxwap/agent-cli
 
+## 0.6.3
+
+### Patch Changes
+
+- Repository health sweep (#115):
+
+  - Reduce install and bundle footprint by replacing runtime `viem`, `ws`, and `@scure/bip39` dependencies with local EIP-712/secp256k1, native `WebSocket`, and a verified canonical BIP-39 English wordlist; load `SKILL.md` from disk in the npm package while embedding it in standalone compiled binaries.
+  - Harden EIP-712/signing policies (blocking `types.EIP712Domain` override bypasses in agent and Relay signature validation), parsers, journals (preserving sequences across trailing blank lines), paper/runner prototype lookups and negative ticks, and CLI flag/stdin handling, with deterministic fuzz regression coverage.
+  - Delete dead code and inline shipped legacy fallbacks; restore native `WebSocket` interception in the E2E preload hook.
+  - Eliminate flaky test races and synchronize CLI output schemas, `SKILL.md`, and documentation.
+
 ## 0.6.2
 
 ### Patch Changes
