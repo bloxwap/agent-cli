@@ -126,23 +126,27 @@ The isolated `e2e.yml` testnet workflow pulls this image on demand. Pre-pull it
 on the Mac minis to avoid Docker Hub rate limits:
 
 ```sh
-docker pull --platform linux/arm64 node:24-bookworm
+docker pull --platform linux/arm64 node:24-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f
 ```
 
-`node:24-bookworm` (`linux/arm64`) runs the isolated testnet lifecycle harness.
-Linux install smoke (`install.yml` `install-linux`) and Linux binary smoke
-(`release.yml` `build`) run natively on GitHub-hosted `ubuntu-24.04` without
-Colima containers.
+The digest-pinned `node:24-bookworm` (`linux/arm64`) image runs the isolated
+testnet lifecycle harness (`.github/scripts/testnet-run.sh`). Linux install
+smoke (`install.yml` `install-linux`) and Linux binary smoke (`release.yml`
+`build`) run natively on GitHub-hosted `ubuntu-24.04` without Colima containers.
+`release.yml` `macos-smoke` uses a standard clean checkout (no `sparse-checkout`)
+on the self-hosted Mac minis so persistent `.git/config` stays free of partial-clone
+filters for subsequent `gitleaks` scans.
 
 ## Playwright (`docs.yml`)
 
 `docs.yml` runs on GitHub-hosted `ubuntu-24.04` on every matching PR, push to
-`main`, and manual `workflow_dispatch`. In `build`, it installs Playwright's
-headless Chromium shell (`bun x playwright install --only-shell chromium`) in
-parallel with `bun run docs:build`, `bun run lint`, and the pinned HIG drift
-check, then runs `bun run docs:check` and `bun run docs:smoke` in parallel. On
-`main` pushes, `deploy` publishes the static export to GitHub Pages once both
-`build` and `security` succeed.
+`main`, and manual `workflow_dispatch`. In `build`, it builds the CLI and runs
+`check-content.mjs --check` first (verifying checked-in generated docs before
+`docs:build` refreshes them), then runs `bun run docs:build`, `hig-tokens.mjs --check`,
+`bun run lint`, the pinned HIG drift check, and Playwright's headless Chromium
+shell install (`bun x playwright install --only-shell chromium`) in parallel,
+followed by `bun run docs:smoke`. On `main` pushes, `deploy` publishes the static
+export to GitHub Pages once both `build` and `security` succeed.
 
 ## Temporary files
 

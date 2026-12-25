@@ -9,9 +9,10 @@ Global flags: `--config PATH`, `--network mainnet|testnet`, `--pretty`, `--json 
 ```sh
 agent-cli --help
 agent-cli schema order
+agent-cli schema --all
 ```
 
-Help lists registered commands and global flags. `schema COMMAND` returns that command's input and success/failure output schemas without calling a service.
+Help lists registered commands and global flags. `schema COMMAND` returns that command's input and success/failure output schemas without calling a service; `schema --all` emits every command schema in one response.
 
 ## config
 
@@ -203,10 +204,19 @@ Register your own agent key and emit resumable master-wallet approvals
                 "type": "boolean"
               },
               "approvals": {},
+              "approvalExpiresAt": {
+                "type": "number"
+              },
               "deeplink": {
                 "type": "string"
               },
               "qrAscii": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "qrPath": {
                 "type": [
                   "string",
                   "null"
@@ -652,6 +662,18 @@ Read account status
               "approvedMaxBuilderFee": {
                 "type": "string"
               },
+              "mode": {
+                "enum": [
+                  "live",
+                  "paper"
+                ]
+              },
+              "dataNetwork": {
+                "enum": [
+                  "mainnet"
+                ]
+              },
+              "paper": {},
               "runner": {
                 "type": [
                   "object",
@@ -662,9 +684,7 @@ Read account status
             "required": [
               "balance",
               "positions",
-              "agent",
               "deposits",
-              "approvedMaxBuilderFee",
               "runner"
             ]
           },
@@ -1228,6 +1248,12 @@ Resume deposit steps or submit a master-wallet signature
               },
               "complete": {
                 "type": "boolean"
+              },
+              "state": {
+                "type": "string"
+              },
+              "reconciled": {
+                "type": "boolean"
               }
             },
             "required": []
@@ -1407,6 +1433,9 @@ Place limit, IOC market or TP/SL order
               },
               "cloid": {
                 "type": "string"
+              },
+              "idempotent": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -1992,6 +2021,24 @@ Start persistent signing runner (foreground or detach)
               },
               "paper": {
                 "type": "boolean"
+              },
+              "mode": {
+                "enum": [
+                  "live",
+                  "paper"
+                ]
+              },
+              "status": {
+                "type": "string"
+              },
+              "account": {
+                "type": "string"
+              },
+              "configPath": {
+                "type": "string"
+              },
+              "token": {
+                "type": "string"
               }
             },
             "required": [
@@ -2149,6 +2196,12 @@ Replay or follow JSON-line runner events
                 "seq": {
                   "type": "integer",
                   "minimum": 1
+                },
+                "eventId": {
+                  "type": "string"
+                },
+                "scope": {
+                  "type": "string"
                 },
                 "timestamp": {
                   "type": "string",
@@ -2442,7 +2495,13 @@ Approve new agent, hot-swap signer, then revoke old agent
                 "type": "boolean"
               },
               "approval": {},
-              "revokeApproval": {}
+              "approvalExpiresAt": {
+                "type": "number"
+              },
+              "revokeApproval": {},
+              "revokeExpiresAt": {
+                "type": "number"
+              }
             },
             "required": [
               "oldAgent",
@@ -2578,7 +2637,10 @@ Disable local agent and prepare master-signed exchange revocation
               "requiresSignature": {
                 "type": "boolean"
               },
-              "approval": {}
+              "approval": {},
+              "expiresAt": {
+                "type": "number"
+              }
             },
             "required": [
               "agentAddress",
@@ -2738,6 +2800,18 @@ Verify and query the hash-chained trading audit
                   "type": "string"
                 },
                 "data": {},
+                "mode": {
+                  "enum": [
+                    "live",
+                    "paper"
+                  ]
+                },
+                "scope": {
+                  "type": "string"
+                },
+                "eventId": {
+                  "type": "string"
+                },
                 "previousHash": {
                   "type": "string"
                 },

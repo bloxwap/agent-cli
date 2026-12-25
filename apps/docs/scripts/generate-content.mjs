@@ -8,7 +8,7 @@ const pages = new URL('../content/docs/', import.meta.url);
 const repoDocs = new URL('../../../docs/', import.meta.url);
 let commandsBody = 'Generated from `agent-cli --help` and `agent-cli schema COMMAND`. Do not edit by hand.\n\n';
 commandsBody += 'Global flags: `--config PATH`, `--network mainnet|testnet`, `--pretty`, `--json OBJECT`, `--paper`, `--live`, `--direct`. Inputs accept flags, JSON arguments, or a JSON object on stdin. Unknown object fields are rejected.\n\n';
-commandsBody += '## Help and schema\n\n```sh\nagent-cli --help\nagent-cli schema order\n```\n\nHelp lists registered commands and global flags. `schema COMMAND` returns that command\'s input and success/failure output schemas without calling a service.\n\n';
+commandsBody += '## Help and schema\n\n```sh\nagent-cli --help\nagent-cli schema order\nagent-cli schema --all\n```\n\nHelp lists registered commands and global flags. `schema COMMAND` returns that command\'s input and success/failure output schemas without calling a service; `schema --all` emits every command schema in one response.\n\n';
 for (const command of invoke('schema', '--all').commands) {
   commandsBody += `## ${command.name}\n\n${command.description}\n\n\`\`\`json\n${JSON.stringify(command.schema, null, 2)}\n\`\`\`\n\n`;
 }

@@ -51,7 +51,8 @@ configured code.
 
 ## Defaults and limits
 
-The default network is `testnet`, `logLevel` is `info`, and `runnerFallback` is
+The default network is `testnet`, `agentName` is `bloxwap` (up to 16 characters,
+used when approving Hyperliquid agents), `logLevel` is `info`, and `runnerFallback` is
 `true`. `allowedMarkets` defaults to an empty list (no market allowlist). Local
 risk limits are optional until configured:
 

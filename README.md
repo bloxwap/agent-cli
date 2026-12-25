@@ -110,14 +110,14 @@ This Bun workspace requires Node.js **24+** and Bun.
 
 ```sh
 bun install --frozen-lockfile
-bun run build
-bun run lint
-bun run typecheck
-bun run test
+bun run check          # build, then lint, typecheck, and test in parallel
+bun run test:package   # pack tarball and smoke-test global npm install + skill install
+bun run coverage       # Vitest V8 coverage report
 
 bun run docs:dev       # http://localhost:3903/
 bun run docs:build     # static export at apps/docs/out
-bun run docs:check
+bun run docs:check     # verify generated docs, HIG tokens, and docs types
+bun run docs:smoke     # Playwright browser smoke against apps/docs/out
 ```
 
 Unit tests mock Hyperliquid and Relay; `bun run test:e2e` is credential-gated. Type checking uses `tsrs` with an automatic `tsc` fallback; run `TYPECHECK=tsc bun run typecheck` and `TYPECHECK=tsc bun run docs:check` to select `tsc` explicitly. See the [development guide](https://bloxwap.github.io/agent-cli/docs/development/) and [docs app guide](apps/docs/README.md).

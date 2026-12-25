@@ -8,14 +8,14 @@ Use Node.js 24 or newer and Bun. One `bun.lock` lockfile installs the CLI in
 
 ```sh
 bun install --frozen-lockfile
-bun run build
-bun run lint
-bun run typecheck
+bun run check            # build + parallel lint, typecheck, and test
 TYPECHECK=tsc bun run typecheck
-bun run test
+bun run test:package     # pack tarball and smoke-test global install + skill install
+bun run coverage         # V8 coverage report
 bun run docs:build
 bun run docs:check
 TYPECHECK=tsc bun run docs:check
+bun run docs:smoke       # Playwright smoke test against apps/docs/out
 ```
 
 Type checking uses [tsrs](https://github.com/oxc-project/tsrs), the Rust port of the

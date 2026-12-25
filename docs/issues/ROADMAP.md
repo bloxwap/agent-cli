@@ -24,7 +24,7 @@ for the detailed current implementation status.
 ### Error Handling
 - [x] #3 Normalized error model and error code catalog
 - [x] #8 Map Hyperliquid and Relay errors to normalized codes (Privy removed in 0.5.0)
-- [x] #9 Retry/backoff policy and nonce management
+- [x] #9 Nonce management and exclusive nonce locking (unused standalone retry helper removed)
 
 ### Security & Observability
 - [x] #6 Structured logging (JSON lines, levels, redaction)
